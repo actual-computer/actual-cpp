@@ -406,6 +406,136 @@ static void test_aci_configure_mtp_auto(testing & t) {
     t.assert_equal("--mtp-draft uses n_min 0", 0, params.speculative.draft.n_min);
 }
 
+static void test_aci_dspark_inkling2_loop_is_qualified(testing & t) {
+    static std::atomic<uint64_t> seq { 1000 };
+    auto write_gguf = [&](auto && fill) {
+        std::filesystem::path path = std::filesystem::temp_directory_path() /
+            ("aci-dspark-inkling2-test-" + std::to_string(seq.fetch_add(1)) + ".gguf");
+        gguf_context * gguf = gguf_init_empty();
+        const char * tokens[] = { "a", "b", "c", "d", "e", "f", "g", "h" };
+        gguf_set_arr_str(gguf, "tokenizer.ggml.tokens", tokens, 8);
+        ggml_init_params init_params {};
+        init_params.mem_size = 16384;
+        ggml_context * tensor_ctx = ggml_init(init_params);
+        fill(gguf, tensor_ctx);
+        gguf_write_to_file(gguf, path.string().c_str(), false);
+        ggml_free(tensor_ctx);
+        gguf_free(gguf);
+        return path;
+    };
+
+    const uint32_t embd = 4;
+    auto target_path = write_gguf([&](gguf_context * gguf, ggml_context *) {
+        gguf_set_val_str(gguf, "general.architecture", "inkling2_loop");
+        gguf_set_val_u32(gguf, "general.file_type", static_cast<uint32_t>(LLAMA_FTYPE_MOSTLY_Q4_K_M));
+        gguf_set_val_u32(gguf, "inkling2_loop.embedding_length", embd);
+        gguf_set_val_u32(gguf, "inkling2_loop.block_count", 24);
+        gguf_set_val_u32(gguf, "inkling2_loop.expert_count", 128);
+        gguf_set_val_u32(gguf, "inkling2_loop.loop.start", 6);
+        gguf_set_val_u32(gguf, "inkling2_loop.loop.end", 18);
+        gguf_set_val_u32(gguf, "inkling2_loop.loop.count", 3);
+    });
+
+    auto make_draft = [&](const std::vector<int32_t> & target_layers, uint32_t block_size, bool include_markov_ctx_norm) {
+        return write_gguf([&](gguf_context * gguf, ggml_context * tensor_ctx) {
+            gguf_set_val_str(gguf, "general.architecture", "dflash");
+            gguf_set_val_u32(gguf, "general.file_type", static_cast<uint32_t>(LLAMA_FTYPE_MOSTLY_Q8_0));
+            gguf_set_val_u32(gguf, "dflash.embedding_length", embd);
+            gguf_set_val_u32(gguf, "dflash.block_size", block_size);
+            gguf_set_arr_data(gguf, "dflash.target_layers", GGUF_TYPE_INT32, target_layers.data(), target_layers.size());
+            gguf_set_val_bool(gguf, "dflash.sample_from_anchor", false);
+            gguf_set_val_bool(gguf, "dflash.has_confidence_head", false);
+            gguf_set_val_bool(gguf, "dflash.has_markov_context", true);
+
+            ggml_tensor * w1 = ggml_new_tensor_2d(tensor_ctx, GGML_TYPE_F32, 2, 8);
+            ggml_tensor * w2 = ggml_new_tensor_2d(tensor_ctx, GGML_TYPE_F32, 2, 8);
+            ggml_tensor * ctx_mix = ggml_new_tensor_1d(tensor_ctx, GGML_TYPE_F32, static_cast<int64_t>(target_layers.size()));
+            ggml_tensor * ctx_norm = ggml_new_tensor_1d(tensor_ctx, GGML_TYPE_F32, embd);
+            ggml_tensor * m_mix = ggml_new_tensor_1d(tensor_ctx, GGML_TYPE_F32, static_cast<int64_t>(target_layers.size()));
+            ggml_set_name(w1, "markov_w1.weight");
+            ggml_set_name(w2, "markov_w2.weight");
+            ggml_set_name(ctx_mix, "blk.0.ctx_mix.weight");
+            ggml_set_name(ctx_norm, "blk.0.ctx_norm.weight");
+            ggml_set_name(m_mix, "markov_ctx_mix.weight");
+            gguf_add_tensor(gguf, w1);
+            gguf_add_tensor(gguf, w2);
+            gguf_add_tensor(gguf, ctx_mix);
+            gguf_add_tensor(gguf, ctx_norm);
+            gguf_add_tensor(gguf, m_mix);
+            if (include_markov_ctx_norm) {
+                ggml_tensor * m_norm = ggml_new_tensor_1d(tensor_ctx, GGML_TYPE_F32, embd);
+                ggml_set_name(m_norm, "markov_ctx_norm.weight");
+                gguf_add_tensor(gguf, m_norm);
+            }
+        });
+    };
+
+    auto valid_draft = make_draft({ 5, 23, 41, 48 }, 8, true);
+    auto oob_draft = make_draft({ 5, 23, 41, 49 }, 8, true);
+    auto missing_norm_draft = make_draft({ 5, 23, 41, 48 }, 8, false);
+    auto tiny_block_draft = make_draft({ 5, 23, 41, 48 }, 1, true);
+
+    std::string status;
+    common_params params;
+    params.model.path = target_path.string();
+    params.n_gpu_layers = -1;
+    t.assert_true("quantized inkling2_loop target with markov-context DSpark enables",
+                  aci_configure_dspark(params, valid_draft.string(), true, status));
+    t.assert_equal("qualified inkling2_loop DSpark reports enabled", std::string("enabled"), status);
+    t.assert_equal("sparse MoE inkling2_loop defaults to n_max 2", 2, params.speculative.draft.n_max);
+    t.assert_true("qualified inkling2_loop DSpark sets draft-dspark",
+                  params.speculative.types == std::vector<common_speculative_type> {
+                      COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK });
+
+    params = common_params {};
+    params.model.path = target_path.string();
+    params.n_gpu_layers = -1;
+    params.speculative.draft.n_max = 5;
+    params.speculative.draft.n_max_user_set = true;
+    t.assert_true("explicit --spec-draft-n-max is honored up to block_size - 1",
+                  aci_configure_dspark(params, valid_draft.string(), true, status));
+    t.assert_equal("user-set n_max 5 is preserved", 5, params.speculative.draft.n_max);
+
+    params = common_params {};
+    params.model.path = target_path.string();
+    params.n_gpu_layers = -1;
+    params.speculative.draft.n_max = 12;
+    params.speculative.draft.n_max_user_set = true;
+    t.assert_true("oversized user-set n_max is clamped to block_size - 1",
+                  aci_configure_dspark(params, valid_draft.string(), true, status));
+    t.assert_equal("user-set n_max 12 clamps to 7", 7, params.speculative.draft.n_max);
+
+    params = common_params {};
+    params.model.path = target_path.string();
+    params.n_gpu_layers = -1;
+    t.assert_true("inkling2_loop DSpark still requires local CUDA",
+                  !aci_configure_dspark(params, valid_draft.string(), false, status));
+    t.assert_equal("missing CUDA still reports local_cuda_unavailable",
+                   std::string("local_cuda_unavailable"), status);
+
+    t.assert_true("target_layers beyond unrolled 48 layers are rejected",
+                  !aci_configure_dspark(params, oob_draft.string(), true, status));
+    t.assert_equal("out-of-range target_layers report target_draft_incompatible",
+                   std::string("target_draft_incompatible"), status);
+
+    t.assert_true("missing markov_ctx_norm.weight is rejected",
+                  !aci_configure_dspark(params, missing_norm_draft.string(), true, status));
+    t.assert_equal("incomplete markov context reports target_draft_incompatible",
+                   std::string("target_draft_incompatible"), status);
+
+    t.assert_true("bonus-anchor draft with block_size < 2 is rejected",
+                  !aci_configure_dspark(params, tiny_block_draft.string(), true, status));
+    t.assert_equal("too-small bonus-anchor block reports draft_block_size_invalid",
+                   std::string("draft_block_size_invalid"), status);
+
+    std::error_code ec;
+    std::filesystem::remove(target_path, ec);
+    std::filesystem::remove(valid_draft, ec);
+    std::filesystem::remove(oob_draft, ec);
+    std::filesystem::remove(missing_norm_draft, ec);
+    std::filesystem::remove(tiny_block_draft, ec);
+}
+
 static void test_aci_gpu_layers(testing & t) {
     const aci_gpu_layers all = aci_server_gpu_layers(42, -1);
     t.assert_equal("auto offload places every layer", 43, all.offloaded);
@@ -420,6 +550,7 @@ int main() {
 
     t.test("ACI DSpark policy fails closed", test_aci_dspark_policy_is_fail_closed);
     t.test("ACI DSpark metadata is qualified", test_aci_dspark_metadata_is_qualified);
+    t.test("ACI DSpark inkling2_loop is qualified", test_aci_dspark_inkling2_loop_is_qualified);
     t.test("ACI enables plain DFlash on any GPU", test_aci_plain_dflash_is_enabled_on_any_gpu);
     t.test("ACI DSpark fallback drops the block drafter", test_aci_dspark_fallback_drops_the_block_drafter);
     t.test("ACI speculative mode mapping", test_aci_speculative_mode);
