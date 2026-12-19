@@ -701,10 +701,17 @@ static llama_token common_sampler_sample_row(struct common_sampler * gsmpl, cons
 
     gsmpl->set_logits(row);
 
-    // apply reasoning budget first
+    const bool apply_grmr_before_rbudget = grammar_should_apply(gsmpl) &&
+        (!rbudget || common_reasoning_budget_get_state(rbudget) != REASONING_BUDGET_FORCING);
+
+    if (grammar_first && apply_grmr_before_rbudget) {
+        llama_sampler_apply(grmr, &cur_p);
+    }
+
+    // apply reasoning budget
     llama_sampler_apply(rbudget, &cur_p);
 
-    if (grammar_first && grammar_should_apply(gsmpl)) {
+    if (grammar_first && grammar_should_apply(gsmpl) && !apply_grmr_before_rbudget) {
         llama_sampler_apply(grmr, &cur_p);
     }
 
@@ -730,12 +737,17 @@ static llama_token common_sampler_sample_row(struct common_sampler * gsmpl, cons
     }
 
     // resampling:
-    // if the token is not valid, sample again, but first apply the grammar sampler and then the sampling chain
+    // if the token is not valid, sample again, applying grammar before non-forcing reasoning
+    // budget so zero-budget suppression sees the grammar-valid candidate set
     gsmpl->set_logits(row);
+
+    if (apply_grmr_before_rbudget) {
+        llama_sampler_apply(grmr, &cur_p);
+    }
 
     llama_sampler_apply(rbudget,  &cur_p);
 
-    if (grammar_should_apply(gsmpl)) {
+    if (grammar_should_apply(gsmpl) && !apply_grmr_before_rbudget) {
         llama_sampler_apply(grmr,  &cur_p);
     }
 
