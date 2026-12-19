@@ -50,6 +50,11 @@ struct token_matcher {
         return p;
     }
 
+    // returns true if accepting `token` from the current state would match a sequence
+    bool would_match(llama_token token) const {
+        return ac.match_pattern(ac.next(state, common_trie::symbol::token(token))) >= 0;
+    }
+
     void reset() { state = 0; }
 };
 
@@ -170,6 +175,56 @@ static void common_reasoning_budget_accept(struct llama_sampler * smpl, llama_to
 
 static void common_reasoning_budget_apply(struct llama_sampler * smpl, llama_token_data_array * cur_p) {
     auto * ctx = (common_reasoning_budget_ctx *) smpl->ctx;
+
+    if (ctx->state == REASONING_BUDGET_IDLE || ctx->state == REASONING_BUDGET_DONE) {
+        // When budget == 0, suppress any token that would open a reasoning block
+        // (e.g. `<|content_thinking|>` or `<think>`) so models with optional
+        // reasoning blocks cannot loop opening and immediately force-closing them.
+        // Leave logits untouched if no other finite token remains (for example,
+        // when an active grammar requires the start tag first).
+        if (ctx->budget > 0 || ctx->start_matcher.seqs.empty()) {
+            return;
+        }
+
+        std::vector<llama_token> banned;
+        for (const auto & seq : ctx->start_matcher.seqs) {
+            const llama_token last = seq.back();
+            if (ctx->start_matcher.would_match(last) &&
+                    std::find(banned.begin(), banned.end(), last) == banned.end()) {
+                banned.push_back(last);
+            }
+        }
+        if (banned.empty()) {
+            return;
+        }
+
+        auto is_banned = [&](llama_token id) {
+            return std::find(banned.begin(), banned.end(), id) != banned.end();
+        };
+
+        bool has_other_finite = false;
+        for (size_t i = 0; i < cur_p->size; i++) {
+            if (std::isfinite(cur_p->data[i].logit) && !is_banned(cur_p->data[i].id)) {
+                has_other_finite = true;
+                break;
+            }
+        }
+        if (!has_other_finite) {
+            return;
+        }
+
+        size_t remaining = banned.size();
+        for (size_t i = 0; i < cur_p->size; i++) {
+            if (is_banned(cur_p->data[i].id)) {
+                cur_p->data[i].logit = -INFINITY;
+                cur_p->sorted = false;
+                if (--remaining == 0) {
+                    break;
+                }
+            }
+        }
+        return;
+    }
 
     if (ctx->state != REASONING_BUDGET_FORCING) {
         // passthrough — don't modify logits

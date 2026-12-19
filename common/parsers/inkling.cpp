@@ -134,6 +134,11 @@ common_chat_params common_chat_params_init_inkling(const common_chat_template & 
 
         if (has_response_format) {
             auto response_format = p.rule("response-format", p.content(p.schema(p.json(), "response-format-schema", inputs.json_schema)));
+            const bool allow_thinking = inputs.enable_thinking ||
+                (inputs.has_continuation() && !inputs.continue_msg.reasoning_content.empty());
+            if (!allow_thinking) {
+                return header + p.token(TEXT) + response_format + end;
+            }
             return p.zero_or_more(header + thinking) + header + p.token(TEXT) + response_format + end;
         }
 
