@@ -3,9 +3,11 @@
 #include "ggml-backend.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 struct fixture {
@@ -291,7 +293,84 @@ int main(int argc, char ** argv) {
             compare(candidate, reference, a, b, width == 512 ? "gate/up weight mutation" : "gate/up weight mutation, 2048 tokens");
         }
     }
+    {
+        // Two CUDA backends on the same GPU concurrently evaluating a shared newly-loaded Q8_0 weight:
+        // in-place repack must be serialized so both streams cannot permute the same device buffer at once.
+        constexpr int rows = 4096, cols = 4096, width = 16, rounds = 16;
+        ggml_context * wctx = ggml_init({ggml_tensor_overhead()*4, nullptr, true});
+        ggml_tensor * w = ggml_new_tensor_2d(wctx, GGML_TYPE_Q8_0, cols, rows);
+        ggml_backend_buffer_t wbuf = ggml_backend_alloc_ctx_tensors(wctx, a);
+        GGML_ASSERT(wbuf);
+        ggml_backend_buffer_set_usage(wbuf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+
+        ggml_context * cctx[2];
+        ggml_tensor * x[2], * y[2];
+        ggml_cgraph * g[2];
+        ggml_backend_buffer_t cbuf[2];
+        std::vector<float> input(size_t(cols)*width);
+        for (size_t i = 0; i < input.size(); ++i) {
+            input[i] = std::sin(float(i%193)*0.031f);
+        }
+        for (int s = 0; s < 2; ++s) {
+            cctx[s] = ggml_init({ggml_tensor_overhead()*8 + ggml_graph_overhead(), nullptr, true});
+            x[s] = ggml_new_tensor_2d(cctx[s], GGML_TYPE_F32, cols, width);
+            y[s] = ggml_mul_mat(cctx[s], w, x[s]);
+            g[s] = ggml_new_graph(cctx[s]);
+            ggml_build_forward_expand(g[s], y[s]);
+            cbuf[s] = ggml_backend_alloc_ctx_tensors(cctx[s], s == 0 ? a : b);
+            GGML_ASSERT(cbuf[s]);
+            ggml_backend_tensor_set(x[s], input.data(), 0, input.size()*sizeof(float));
+        }
+
+        fixture reference(a, rows, cols, width, false);
+        for (int round = 0; round < rounds; ++round) {
+            auto data = weights(rows, cols, round);
+            ggml_backend_tensor_set(w, data.data(), 0, data.size());
+            ggml_backend_tensor_set(reference.weights, data.data(), 0, data.size());
+            ggml_backend_synchronize(a);
+            ggml_backend_synchronize(b);
+            const auto expected = reference.run(a);
+
+            std::atomic<int> ready{0};
+            std::atomic<bool> go{false};
+            auto worker = [&](int idx, ggml_backend_t backend) {
+                ready.fetch_add(1, std::memory_order_release);
+                while (!go.load(std::memory_order_acquire)) {}
+                GGML_ASSERT(ggml_backend_graph_compute(backend, g[idx]) == GGML_STATUS_SUCCESS);
+                ggml_backend_synchronize(backend);
+            };
+            std::thread t0(worker, 0, a);
+            std::thread t1(worker, 1, b);
+            while (ready.load(std::memory_order_acquire) < 2) {}
+            go.store(true, std::memory_order_release);
+            t0.join();
+            t1.join();
+
+            for (int s = 0; s < 2; ++s) {
+                std::vector<float> actual(ggml_nelements(y[s]));
+                ggml_backend_tensor_get(y[s], actual.data(), 0, ggml_nbytes(y[s]));
+                double error = 0, scale = 0;
+                for (size_t j = 0; j < actual.size(); ++j) {
+                    GGML_ASSERT(std::isfinite(actual[j]) && std::isfinite(expected[j]));
+                    error += double(actual[j] - expected[j])*(actual[j] - expected[j]);
+                    scale += double(expected[j])*expected[j];
+                }
+                if (error > 1e-10*std::max(1.0, scale)) {
+                    fprintf(stderr, "concurrent SoA repack round=%d backend=%d: normalized squared error %.9g\n",
+                            round, s, error/std::max(1.0, scale));
+                    GGML_ABORT("concurrent Q8_0 SoA repack corrupted shared weight");
+                }
+            }
+        }
+        printf("PASS concurrent Q8_0 SoA repack (%d rounds)\n", rounds);
+        for (int s = 0; s < 2; ++s) {
+            ggml_backend_buffer_free(cbuf[s]);
+            ggml_free(cctx[s]);
+        }
+        ggml_backend_buffer_free(wbuf);
+        ggml_free(wctx);
+    }
     ggml_backend_free(b);
     ggml_backend_free(a);
-    printf("PASS: %d lifecycle/fallback cases\n", pressure ? 43 : 40);
+    printf("PASS: %d lifecycle/fallback cases\n", pressure ? 44 : 41);
 }
