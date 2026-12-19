@@ -2254,7 +2254,8 @@ static bool ggml_cuda_q4k_swiglu_down_fusable(ggml_backend_cuda_context * cuda_c
         return false;
     }
     q4k_down = ggml_cuda_q4k_gemm_shape_ok(weight, node->ne[1]) && weight->ne[1] >= 2048;
-    return q4k_down || (weight->type == GGML_TYPE_Q6_K && ggml_cuda_kqf16_takes(weight, node, mm, cc));
+    const bool kqf16_takes = weight->type == GGML_TYPE_Q6_K && ggml_cuda_kqf16_takes(weight, node, mm, cc);
+    return q4k_down || (kqf16_takes && !ggml_cuda_should_use_mmq(weight->type, cc, node->ne[1], /*n_experts =*/ 0, cc == GGML_CUDA_CC_GB10));
 }
 
 // the fusions above, tried ahead of the generic ones; returns the number of nodes to skip
