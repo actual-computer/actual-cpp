@@ -4985,6 +4985,9 @@ static int64_t ggml_backend_cuda_kq_route_counter(ggml_backend_t backend, const 
     if (strcmp(name, "sm120") == 0) {
         return cc == GGML_CUDA_CC_BLACKWELL;
     }
+    if (strcmp(name, "prefer_fp32_acc") == 0) {
+        return ggml_cuda_info().devices[ctx->device].prefer_fp32_acc;
+    }
     if (strcmp(name, "nsm") == 0) {
         return ggml_cuda_info().devices[ctx->device].nsm;
     }
