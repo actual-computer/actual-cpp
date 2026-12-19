@@ -1318,6 +1318,69 @@ static void test_decision_media_order(testing & t) {
     t.assert_equal("no video, nothing rejected", (size_t) 2, decision_order_media({audio_a, image}, opt_video, false).size());
 }
 
+static void test_decision_clef_ubatch_defaults(testing & t) {
+    // non-clef models are left untouched
+    {
+        common_params p;
+        common_params_apply_clef_defaults(p, COMMON_DECISION_TYPE_NONE, 262144);
+        t.assert_equal("non-clef keeps default n_batch",  2048, p.n_batch);
+        t.assert_equal("non-clef keeps default n_ubatch",  512, p.n_ubatch);
+    }
+
+    // default flags (no -c, -b, -ub): raises both to 8192 (or n_ctx_train if smaller)
+    {
+        common_params p;
+        common_params_apply_clef_defaults(p, COMMON_DECISION_TYPE_CLEF, 262144);
+        t.assert_equal("clef default raises n_batch to 8192",  8192, p.n_batch);
+        t.assert_equal("clef default raises n_ubatch to 8192", 8192, p.n_ubatch);
+
+        common_params p_small;
+        common_params_apply_clef_defaults(p_small, COMMON_DECISION_TYPE_CLEF_OMNI, 4096);
+        t.assert_equal("clef-omni caps default at n_ctx_train", 4096, p_small.n_ubatch);
+    }
+
+    // explicit -c without -b/-ub: follows slot context up to 16384
+    {
+        common_params p;
+        p.n_ctx = 16384;
+        common_params_apply_clef_defaults(p, COMMON_DECISION_TYPE_CLEF, 262144);
+        t.assert_equal("clef -c 16384 sets n_batch = 16384",  16384, p.n_batch);
+        t.assert_equal("clef -c 16384 sets n_ubatch = 16384", 16384, p.n_ubatch);
+
+        common_params p_large;
+        p_large.n_ctx = 65536;
+        common_params_apply_clef_defaults(p_large, COMMON_DECISION_TYPE_CLEF, 262144);
+        t.assert_equal("clef -c 65536 caps auto n_ubatch at 16384", 16384, p_large.n_ubatch);
+
+        common_params p_split;
+        p_split.n_ctx      = 16384;
+        p_split.n_parallel = 2;
+        p_split.kv_unified = false;
+        common_params_apply_clef_defaults(p_split, COMMON_DECISION_TYPE_CLEF, 262144);
+        t.assert_equal("clef non-unified -c 16384 -np 2 uses per-slot 8192", 8192, p_split.n_ubatch);
+    }
+
+    // explicit -b without -ub: raises n_ubatch to match -b instead of shrinking -b to 512
+    {
+        common_params p;
+        p.n_batch = 12288;
+        p.moe_cache_fit_keep.n_batch = true;
+        common_params_apply_clef_defaults(p, COMMON_DECISION_TYPE_CLEF, 262144);
+        t.assert_equal("clef explicit -b keeps n_batch",       12288, p.n_batch);
+        t.assert_equal("clef explicit -b raises n_ubatch",     12288, p.n_ubatch);
+    }
+
+    // explicit -ub is always honored
+    {
+        common_params p;
+        p.n_ctx    = 16384;
+        p.n_ubatch = 512;
+        p.moe_cache_fit_keep.n_ubatch = true;
+        common_params_apply_clef_defaults(p, COMMON_DECISION_TYPE_CLEF, 262144);
+        t.assert_equal("clef explicit -ub 512 stays 512", 512, p.n_ubatch);
+    }
+}
+
 // DRY sequence breakers
 //
 
@@ -1705,6 +1768,7 @@ int main(int argc, char ** argv) {
     t.test("decision_d1_split_sets",          test_decision_d1_split_sets);
     t.test("decision_depth",                  test_decision_depth);
     t.test("decision_media_order",            test_decision_media_order);
+    t.test("decision_clef_ubatch_defaults",   test_decision_clef_ubatch_defaults);
     t.test("glob_match",                      test_glob_match);
     t.test("dry_sequence_breakers",           test_dry_sequence_breakers);
     t.test("stop_strings",                    test_stop_strings);
