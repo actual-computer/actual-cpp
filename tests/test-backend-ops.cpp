@@ -8060,7 +8060,8 @@ struct test_mul_mat_kq_route : public test_case {
 
     const char * cuda_kq_route() override { return fused ? "kqf16" : "mmq"; }
     const char * cuda_kq_route(ggml_backend_t backend) override {
-        return (cuda_kq_route_counter(backend, "sm120") == 1 ? fused_sm120 : fused) ? "kqf16" : "mmq";
+        const bool sm120_kqf16 = cuda_kq_route_counter(backend, "prefer_fp32_acc") == 1 && fused_sm120;
+        return (cuda_kq_route_counter(backend, "sm120") == 1 ? sm120_kqf16 : fused) ? "kqf16" : "mmq";
     }
 
     test_mul_mat_kq_route(ggml_type type_a, int64_t m, int64_t n, int64_t k, int64_t nb, bool prec_f32, bool b_view,
@@ -9914,9 +9915,13 @@ struct test_mul_mat_q4k_ffn : public test_case {
 
     bool use_weight_context() override { return true; }
 
-    // the Q6_K ffn_down's fused f16 GEMM minimum on this arch: kqf16_gb10_min_ne11 on GB10, 2048 on sm_120
+    // the Q6_K ffn_down's fused f16 GEMM minimum on this arch: kqf16_gb10_min_ne11 on GB10, 2048 on workstation sm_120
     const char * unsupported_reason(ggml_backend_t backend) override {
-        kqf16_min = cuda_kq_route_counter(backend, "sm120") == 1 ? 2048 : kqf16_gb10_min_ne11(down_type, n_embd);
+        if (cuda_kq_route_counter(backend, "sm120") == 1) {
+            kqf16_min = cuda_kq_route_counter(backend, "prefer_fp32_acc") == 1 ? 2048 : INT64_MAX;
+        } else {
+            kqf16_min = kqf16_gb10_min_ne11(down_type, n_embd);
+        }
         return nullptr;
     }
 
@@ -10088,8 +10093,12 @@ struct test_mul_mat_q4k_ffn_exact : public test_case {
         if (!q4k_takes_batch(backend, t)) {
             return {};
         }
-        return down_type == GGML_TYPE_Q4_K ? std::vector<std::string>{ "ffn", "gemm", "swiglu" }
-                                           : std::vector<std::string>{ "ffn_f16", "gemm" };
+        if (down_type == GGML_TYPE_Q4_K) {
+            return { "ffn", "gemm", "swiglu" };
+        }
+        const bool sm120_mmq = cuda_kq_route_counter(backend, "sm120") == 1 &&
+            cuda_kq_route_counter(backend, "prefer_fp32_acc") == 0;
+        return { sm120_mmq ? "ffn_f32" : "ffn_f16", "gemm" };
     }
 
     ggml_tensor * build_graph(ggml_context * ctx) override { GGML_UNUSED(ctx); GGML_ABORT("needs the weight context"); }
