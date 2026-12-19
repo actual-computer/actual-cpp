@@ -1277,7 +1277,11 @@ static bool ggml_cuda_soa_stream_capturing(cudaStream_t stream) {
 // A graph op other than MUL_MAT/GET_ROWS wrote or read the tensor: it keeps GGUF bytes for good.
 #define GGML_CUDA_SOA_PINNED ((void *) 2)
 
-static bool ggml_cuda_soa_eligible(const ggml_tensor * t) {
+// Serializes in-place Q8_0 GGUF <-> SoA layout transitions and extra-pointer updates when multiple
+// CUDA contexts/threads share weight tensors on the same device.
+static std::mutex ggml_cuda_soa_mutex;
+
+static bool ggml_cuda_soa_eligible_locked(const ggml_tensor * t) {
     if (!ggml_cuda_q8_0_soa_enabled()) {
         return false;
     }
@@ -1297,13 +1301,22 @@ static bool ggml_cuda_soa_eligible(const ggml_tensor * t) {
     return true;
 }
 
-bool ggml_cuda_soa_base_marked(const ggml_tensor * t) {
+static bool ggml_cuda_soa_base_marked_locked(const ggml_tensor * t) {
     const ggml_tensor * base = t->view_src ? t->view_src : t;
     return base->extra == GGML_CUDA_SOA_MARK;
 }
 
-bool ggml_cuda_tensor_is_soa(const ggml_tensor * t) {
-    if (!ggml_cuda_soa_base_marked(t)) {
+bool ggml_cuda_soa_base_marked(const ggml_tensor * t) {
+    const ggml_tensor * base = t->view_src ? t->view_src : t;
+    if (base->type != GGML_TYPE_Q8_0) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(ggml_cuda_soa_mutex);
+    return base->extra == GGML_CUDA_SOA_MARK;
+}
+
+static bool ggml_cuda_tensor_is_soa_locked(const ggml_tensor * t) {
+    if (!ggml_cuda_soa_base_marked_locked(t)) {
         return false;
     }
     const ggml_tensor * base = t->view_src;
@@ -1318,6 +1331,15 @@ bool ggml_cuda_tensor_is_soa(const ggml_tensor * t) {
                    "no CUDA kernel can read it", __func__, t->name, base->name);
     }
     return true;
+}
+
+bool ggml_cuda_tensor_is_soa(const ggml_tensor * t) {
+    const ggml_tensor * base = t->view_src ? t->view_src : t;
+    if (base->type != GGML_TYPE_Q8_0) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(ggml_cuda_soa_mutex);
+    return ggml_cuda_tensor_is_soa_locked(t);
 }
 
 // One block per row: stage the row in shared memory, then write qs contiguous followed by
@@ -1367,16 +1389,16 @@ static __global__ void unpack_q8_0_soa_kernel(char * __restrict__ w, const int k
     }
 }
 
-bool ggml_cuda_soa_ensure(ggml_backend_cuda_context & ctx, const ggml_tensor * t) {
+static bool ggml_cuda_soa_ensure_locked(ggml_backend_cuda_context & ctx, const ggml_tensor * t) {
     // Views are never repacked: repacking through a view would leave sibling rows of the
     // base in the old layout.
     if (t->view_src != nullptr) {
-        return ggml_cuda_tensor_is_soa(t);
+        return ggml_cuda_tensor_is_soa_locked(t);
     }
     if (t->extra == GGML_CUDA_SOA_MARK) {
         return true;
     }
-    if (!ggml_cuda_soa_eligible(t)) {
+    if (!ggml_cuda_soa_eligible_locked(t)) {
         return false;
     }
     cudaStream_t stream = ctx.stream();
@@ -1397,38 +1419,7 @@ bool ggml_cuda_soa_ensure(ggml_backend_cuda_context & ctx, const ggml_tensor * t
     return true;
 }
 
-bool ggml_cuda_soa_ensure_same(ggml_backend_cuda_context & ctx, const ggml_tensor * a, const ggml_tensor * b) {
-    const bool ra = ggml_cuda_tensor_is_soa(a) || ggml_cuda_soa_eligible(a);
-    const bool rb = ggml_cuda_tensor_is_soa(b) || ggml_cuda_soa_eligible(b);
-    if (ra && rb) {
-        ggml_cuda_soa_ensure(ctx, a);
-        ggml_cuda_soa_ensure(ctx, b);
-    }
-    return ggml_cuda_soa_base_marked(a) == ggml_cuda_soa_base_marked(b);
-}
-
-int ggml_cuda_soa_prepare_reader(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
-        const ggml_tensor * gate, const ggml_tensor * ids) {
-    if (ids != nullptr) {
-        if (ggml_cuda_soa_base_marked(src0) || (gate && ggml_cuda_soa_base_marked(gate))) {
-            GGML_ABORT("%s: MUL_MAT_ID weight '%s' holds Q8_0 SoA-repacked bytes; MUL_MAT_ID reads only GGUF Q8_0",
-                       __func__, src0->name);
-        }
-        return 0;
-    }
-    if (gate) {
-        ggml_cuda_soa_ensure_same(ctx, src0, gate);
-    } else {
-        ggml_cuda_soa_ensure(ctx, src0);
-    }
-    const bool soa = ggml_cuda_tensor_is_soa(src0);
-    if (gate && ggml_cuda_tensor_is_soa(gate) != soa) {
-        GGML_ABORT("%s: fused weights '%s' and '%s' differ in Q8_0 SoA layout", __func__, src0->name, gate->name);
-    }
-    return soa ? (int) (src0->ne[0] / 32) : 0;
-}
-
-static void ggml_cuda_soa_restore_gguf(ggml_backend_cuda_context & ctx, const ggml_tensor * node, const ggml_tensor * t) {
+static void ggml_cuda_soa_restore_gguf_locked(ggml_backend_cuda_context & ctx, const ggml_tensor * node, const ggml_tensor * t) {
     ggml_tensor * base = t->view_src ? t->view_src : const_cast<ggml_tensor *>(t);
     if (base->extra != GGML_CUDA_SOA_MARK) {
         return;
@@ -1438,7 +1429,7 @@ static void ggml_cuda_soa_restore_gguf(ggml_backend_cuda_context & ctx, const gg
     // tensor runs eagerly before it is captured again.
     if (ggml_cuda_soa_stream_capturing(stream)) {
         GGML_ABORT("%s: %s node '%s' accesses '%s', which holds Q8_0 SoA-repacked bytes, during CUDA graph capture",
-                   __func__, ggml_op_desc(node), node->name, base->name);
+                   __func__, node ? ggml_op_desc(node) : "fused", node ? node->name : "", base->name);
     }
     const int kb = (int) (base->ne[0] / 32);
     unpack_q8_0_soa_kernel<<<(unsigned) base->ne[1], 256, (size_t) kb * 34, stream>>>((char *) base->data, kb);
@@ -1448,6 +1439,76 @@ static void ggml_cuda_soa_restore_gguf(ggml_backend_cuda_context & ctx, const gg
     CUDA_CHECK(cudaStreamSynchronize(stream));
     base->extra = GGML_CUDA_SOA_PINNED;
     ggml_cuda_soa_epoch.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool ggml_cuda_soa_ensure(ggml_backend_cuda_context & ctx, const ggml_tensor * t) {
+    const ggml_tensor * base = t->view_src ? t->view_src : t;
+    if (base->type != GGML_TYPE_Q8_0) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(ggml_cuda_soa_mutex);
+    return ggml_cuda_soa_ensure_locked(ctx, t);
+}
+
+static bool ggml_cuda_soa_ensure_same_locked(ggml_backend_cuda_context & ctx, const ggml_tensor * a, const ggml_tensor * b) {
+    const bool ra = ggml_cuda_tensor_is_soa_locked(a) || ggml_cuda_soa_eligible_locked(a);
+    const bool rb = ggml_cuda_tensor_is_soa_locked(b) || ggml_cuda_soa_eligible_locked(b);
+    if (ra && rb) {
+        ggml_cuda_soa_ensure_locked(ctx, a);
+        ggml_cuda_soa_ensure_locked(ctx, b);
+    }
+    return ggml_cuda_soa_base_marked_locked(a) == ggml_cuda_soa_base_marked_locked(b);
+}
+
+bool ggml_cuda_soa_ensure_same(ggml_backend_cuda_context & ctx, const ggml_tensor * a, const ggml_tensor * b) {
+    const ggml_tensor * ba = a->view_src ? a->view_src : a;
+    const ggml_tensor * bb = b->view_src ? b->view_src : b;
+    if (ba->type != GGML_TYPE_Q8_0 && bb->type != GGML_TYPE_Q8_0) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(ggml_cuda_soa_mutex);
+    return ggml_cuda_soa_ensure_same_locked(ctx, a, b);
+}
+
+int ggml_cuda_soa_prepare_reader(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
+        const ggml_tensor * gate, const ggml_tensor * ids) {
+    const ggml_tensor * bs = src0->view_src ? src0->view_src : src0;
+    const ggml_tensor * bg = gate ? (gate->view_src ? gate->view_src : gate) : nullptr;
+    if (bs->type != GGML_TYPE_Q8_0 && (!bg || bg->type != GGML_TYPE_Q8_0)) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(ggml_cuda_soa_mutex);
+    if (ids != nullptr) {
+        if (ggml_cuda_soa_base_marked_locked(src0) || (gate && ggml_cuda_soa_base_marked_locked(gate))) {
+            GGML_ABORT("%s: MUL_MAT_ID weight '%s' holds Q8_0 SoA-repacked bytes; MUL_MAT_ID reads only GGUF Q8_0",
+                       __func__, src0->name);
+        }
+        return 0;
+    }
+    if (gate) {
+        if (!ggml_cuda_soa_ensure_same_locked(ctx, src0, gate) && !ggml_cuda_soa_stream_capturing(ctx.stream())) {
+            // One tensor is SoA while its fused partner cannot be repacked (e.g. pinned to GGUF by a non-MUL_MAT op).
+            // Restore the SoA tensor to GGUF so the fused reader can run in GGUF layout instead of aborting.
+            ggml_cuda_soa_restore_gguf_locked(ctx, nullptr, src0);
+            ggml_cuda_soa_restore_gguf_locked(ctx, nullptr, gate);
+        }
+    } else {
+        ggml_cuda_soa_ensure_locked(ctx, src0);
+    }
+    const bool soa = ggml_cuda_tensor_is_soa_locked(src0);
+    if (gate && ggml_cuda_tensor_is_soa_locked(gate) != soa) {
+        GGML_ABORT("%s: fused weights '%s' and '%s' differ in Q8_0 SoA layout", __func__, src0->name, gate->name);
+    }
+    return soa ? (int) (src0->ne[0] / 32) : 0;
+}
+
+static void ggml_cuda_soa_restore_gguf(ggml_backend_cuda_context & ctx, const ggml_tensor * node, const ggml_tensor * t) {
+    const ggml_tensor * base = t->view_src ? t->view_src : t;
+    if (base->type != GGML_TYPE_Q8_0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(ggml_cuda_soa_mutex);
+    ggml_cuda_soa_restore_gguf_locked(ctx, node, t);
 }
 
 void ggml_cuda_soa_restore_operands(ggml_backend_cuda_context & ctx, const ggml_tensor * node) {
@@ -1473,6 +1534,7 @@ static void ggml_cuda_soa_to_gguf_host(const char * soa, char * gguf, int64_t ro
 
 void ggml_cuda_soa_get_tensor(cudaStream_t stream, const ggml_tensor * t, void * data,
         size_t offset, size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
+    std::lock_guard<std::mutex> lock(ggml_cuda_soa_mutex);
     const ggml_tensor * base = t->view_src ? t->view_src : t;
     GGML_ASSERT(base->extra == GGML_CUDA_SOA_MARK);
     if (size == 0 || n_copies == 0) {
@@ -1498,6 +1560,10 @@ void ggml_cuda_soa_get_tensor(cudaStream_t stream, const ggml_tensor * t, void *
 
 void ggml_cuda_soa_prepare_write(cudaStream_t stream, const ggml_tensor * t, size_t offset, size_t size) {
     ggml_tensor * base = t->view_src ? t->view_src : const_cast<ggml_tensor *>(t);
+    if (base->type != GGML_TYPE_Q8_0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(ggml_cuda_soa_mutex);
     if (base->extra != GGML_CUDA_SOA_MARK) {
         return;
     }
@@ -1510,6 +1576,7 @@ void ggml_cuda_soa_prepare_write(cudaStream_t stream, const ggml_tensor * t, siz
         const int kb = (int) (base->ne[0] / 32);
         unpack_q8_0_soa_kernel<<<(unsigned) base->ne[1], 256, (size_t) kb * 34, stream>>>((char *) base->data, kb);
         CUDA_CHECK(cudaGetLastError());
+        CUDA_CHECK(cudaStreamSynchronize(stream));
     }
     base->extra = nullptr;
     ggml_cuda_soa_epoch.fetch_add(1, std::memory_order_relaxed);
