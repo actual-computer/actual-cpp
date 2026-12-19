@@ -9116,8 +9116,34 @@ struct test_mul_mat_few_routes : public test_case {
             }
         }
 
+        // sm_120 default table
+        static const cell sm120_cells[] = {
+            { GGML_TYPE_Q3_K,    5120, 5120,  2, 0 }, { GGML_TYPE_Q3_K,    5120, 5120,  3, 1 },
+            { GGML_TYPE_Q3_K,    5120, 5120, 24, 1 }, { GGML_TYPE_Q3_K,    5120, 5120, 25, 0 },
+            { GGML_TYPE_Q5_K,    5120, 5120,  2, 0 }, { GGML_TYPE_Q5_K,    5120, 5120,  3, 1 },
+            { GGML_TYPE_Q5_K,    5120, 5120, 24, 1 }, { GGML_TYPE_Q5_K,    5120, 5120, 25, 0 },
+            { GGML_TYPE_Q4_K,    5120, 5120,  3, 0 }, { GGML_TYPE_Q4_K,    5120, 5120,  4, 1 },
+            { GGML_TYPE_Q4_K,    5120, 5120, 32, 1 }, { GGML_TYPE_Q4_K,    5120, 5120, 33, 0 },
+            { GGML_TYPE_Q6_K,    5120, 5120,  3, 0 }, { GGML_TYPE_Q6_K,    5120, 5120,  4, 1 },
+            { GGML_TYPE_Q6_K,    5120, 5120, 32, 1 }, { GGML_TYPE_Q6_K,    5120, 5120, 33, 0 },
+            { GGML_TYPE_Q8_0,    5120, 5120,  4, 0 }, { GGML_TYPE_Q8_0,    5120, 5120,  5, 1 },
+            { GGML_TYPE_Q8_0,    5120, 5120, 24, 1 }, { GGML_TYPE_Q8_0,    5120, 5120, 25, 0 },
+            { GGML_TYPE_IQ4_NL,  5120, 5120,  3, 0 }, { GGML_TYPE_IQ4_NL,  5120, 5120,  4, 1 },
+            { GGML_TYPE_IQ4_NL,  5120, 5120, 24, 1 }, { GGML_TYPE_IQ4_NL,  5120, 5120, 25, 0 },
+            { GGML_TYPE_IQ3_S,   5120, 5120,  4, 0 }, { GGML_TYPE_IQ3_S,   5120, 5120,  5, 1 },
+            { GGML_TYPE_IQ3_S,   5120, 5120, 24, 1 }, { GGML_TYPE_IQ3_S,   5120, 5120, 25, 0 },
+            { GGML_TYPE_IQ4_XS,  5120, 5120,  5, 0 }, { GGML_TYPE_IQ4_XS,  5120, 5120,  6, 1 },
+            { GGML_TYPE_IQ4_XS,  5120, 5120, 24, 1 }, { GGML_TYPE_IQ4_XS,  5120, 5120, 25, 0 },
+            { GGML_TYPE_Q4_K,    5120,  255,  8, 0 }, { GGML_TYPE_Q4_K,    5120,  256,  8, 1 },
+            { GGML_TYPE_Q4_K,    1792, 5120,  8, 0 }, { GGML_TYPE_Q4_K,    2048, 5120,  8, 1 },
+            { GGML_TYPE_Q4_0,    5120, 5120,  8, 0 },
+        };
+        for (const cell & c : sm120_cells) {
+            expect(ROUTES, 1200, c.type, c.k, c.m, c.n, c.want);
+        }
+
         // every other compute capability, default: nothing is routed
-        for (int cc : { 610, 700, 750, 800, 860, 870, 890, 900, 1000, 1030, 1200, 1300 }) {
+        for (int cc : { 610, 700, 750, 800, 860, 870, 890, 900, 1000, 1030, 1300 }) {
             for (ggml_type type : kernel_types) {
                 for (int64_t k : { 2048, 5120, 17408 }) {
                     for (int64_t m : { 256, 5120 }) {
@@ -9178,19 +9204,24 @@ struct test_mul_mat_few_routes : public test_case {
             }
         }
 
-        // the backend's own device follows the table of its class: off DGX Spark nothing is routed by default
+        // the backend's own device follows the table of its class: off DGX Spark and sm_120 nothing is routed by default
         const int prev = cuda_mmq_few_set_mode(backend, ROUTES);
         const bool is_gb10 = cuda_kq_route_counter(backend, "gb10") == 1;
+        const bool is_sm120 = cuda_kq_route_counter(backend, "sm120") == 1;
         for (ggml_type type : kernel_types) {
             for (int64_t k : { 2048, 5120, 17408 }) {
                 for (int64_t n = 1; n <= 33; ++n) {
                     const int64_t got = cuda_mmq_few_routed(backend, type, k, 5120, n);
-                    if (!is_gb10 && got != 0) {
-                        printf("[few-row MMQ routes %s k=%lld n=%lld by default off DGX Spark] ", ggml_type_name(type), (long long) k, (long long) n);
+                    if (!is_gb10 && !is_sm120 && got != 0) {
+                        printf("[few-row MMQ routes %s k=%lld n=%lld by default off DGX Spark / sm_120] ", ggml_type_name(type), (long long) k, (long long) n);
                         ok = false;
                     }
                     if (is_gb10 && got == 1 && cuda_mmq_few_route_table(backend, ROUTES, gb10, type, k, 5120, n) != 1) {
                         printf("[few-row MMQ routes %s k=%lld n=%lld outside the DGX Spark table] ", ggml_type_name(type), (long long) k, (long long) n);
+                        ok = false;
+                    }
+                    if (is_sm120 && got != cuda_mmq_few_route_table(backend, ROUTES, 1200, type, k, 5120, n)) {
+                        printf("[few-row MMQ routes %s k=%lld n=%lld outside the sm_120 table] ", ggml_type_name(type), (long long) k, (long long) n);
                         ok = false;
                     }
                 }
