@@ -28,6 +28,10 @@ static const std::string request_body =
     "{\"messages\":[{\"role\":\"user\",\"content\":\"Name the four seasons in one sentence.\"}],"
     "\"max_tokens\":48,\"seed\":1234,\"temperature\":0.0,\"top_k\":1,\"stream\":false}";
 
+static const std::string stream_request_body =
+    "{\"messages\":[{\"role\":\"user\",\"content\":\"Name the four seasons in one sentence.\"}],"
+    "\"max_tokens\":48,\"seed\":1234,\"temperature\":0.0,\"top_k\":1,\"stream\":true}";
+
 struct server_process {
     std::string url;
     pid_t pid = -1;
@@ -104,6 +108,18 @@ static bool spawn(server_process & server, const std::vector<std::string> & args
     return wait_healthy(server.url, 600);
 }
 
+static bool get_json(const std::string & url, const char * path, int & status, json & out) {
+    httplib::Client client(url);
+    client.set_read_timeout(300, 0);
+    const auto res = client.Get(path);
+    if (!res) {
+        return false;
+    }
+    status = res->status;
+    out = json::parse(res->body, nullptr, false);
+    return !out.is_discarded();
+}
+
 static bool post_json(const std::string & url, const char * path, const std::string & body, int & status, json & out) {
     httplib::Client client(url);
     client.set_read_timeout(300, 0);
@@ -135,9 +151,9 @@ static bool generate_stream(const std::string & url) {
 
     size_t events = 0;
     bool valid = true;
-    const auto res = client.Post("/v1/chat/completions", request_body.size(),
+    const auto res = client.Post("/v1/chat/completions", stream_request_body.size(),
         [&](size_t /*offset*/, size_t /*length*/, httplib::DataSink & sink) {
-            sink.write(request_body.data(), request_body.size());
+            sink.write(stream_request_body.data(), stream_request_body.size());
             return true;
         },
         "application/json",
@@ -189,7 +205,7 @@ int main(int argc, char ** argv) {
 
         int status = 0;
         json props;
-        if (!post_json(baseline.url, "/props", "", status, props) || status != 200) {
+        if (!get_json(baseline.url, "/props", status, props) || status != 200) {
             std::fprintf(stderr, "baseline /props failed\n");
             return 1;
         }
@@ -235,7 +251,7 @@ int main(int argc, char ** argv) {
     {
         int status = 0;
         json props;
-        if (!post_json(dspark.url, "/props", "", status, props) || status != 200) {
+        if (!get_json(dspark.url, "/props", status, props) || status != 200) {
             std::fprintf(stderr, "dspark /props failed\n");
             return 1;
         }
