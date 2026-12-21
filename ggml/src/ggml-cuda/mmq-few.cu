@@ -1181,6 +1181,16 @@ static constexpr mmq_few_route mmq_few_routes_gb10[] = {
     {GGML_TYPE_Q6_K, MMQ_FEW_K_LONG, MMQ_FEW_K_ANY,      256, 9, 32},
 };
 
+// Blackwell sm_120 (measured on RTX 5090 against this tree's MMVQ and MMQ with L2-cold n=1..64 sweeps): dense MUL_MAT
+// only (MUL_MAT_ID keeps its own get_mmvq_mmid_max_batch floor). Q4_K/Q5_K/Q6_K cap at 24 columns where MMQ retakes
+// 14336x4096 at 25..32 columns; Q8_0 stays ahead across all measured dense shapes through 32 columns.
+static constexpr mmq_few_route mmq_few_routes_sm120[] = {
+    {GGML_TYPE_Q4_K,   MMQ_FEW_K_MIN, MMQ_FEW_K_ANY, 256, 6, 24},
+    {GGML_TYPE_Q5_K,   MMQ_FEW_K_MIN, MMQ_FEW_K_ANY, 256, 6, 24},
+    {GGML_TYPE_Q6_K,   MMQ_FEW_K_MIN, MMQ_FEW_K_ANY, 256, 8, 24},
+    {GGML_TYPE_Q8_0,   MMQ_FEW_K_MIN, MMQ_FEW_K_ANY, 256, 7, 32},
+};
+
 // Upstream's minimums and its 24 column limit (ggml-org/llama.cpp#31533, tuned on RTX 5090 against upstream's MMVQ and
 // MMQ). Not measured against this tree's kernels on any device, so no device uses it unless GGML_CUDA_MMQ_FEW=upstream.
 static constexpr mmq_few_route mmq_few_routes_upstream[] = {
@@ -1211,8 +1221,13 @@ bool ggml_cuda_mmq_few_route_table(const int mode, const int cc, const ggml_type
         case MMQ_FEW_MODE_UPSTREAM:
             return mmq_few_table_routes(mmq_few_routes_upstream, type, ne00, ne01, ncols);
         case MMQ_FEW_MODE_ROUTES:
-            // only DGX Spark has measured routes: every other device keeps MMVQ and MMQ for every mat-mul
-            return cc == GGML_CUDA_CC_GB10 && mmq_few_table_routes(mmq_few_routes_gb10, type, ne00, ne01, ncols);
+            if (cc == GGML_CUDA_CC_GB10) {
+                return mmq_few_table_routes(mmq_few_routes_gb10, type, ne00, ne01, ncols);
+            }
+            if (cc == GGML_CUDA_CC_BLACKWELL) {
+                return mmq_few_table_routes(mmq_few_routes_sm120, type, ne00, ne01, ncols);
+            }
+            return false;
         default:
             return false;
     }
