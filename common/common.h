@@ -1073,6 +1073,9 @@ struct common_gguf_info {
 
 common_gguf_info common_get_gguf_info(const std::string & fname);
 
+// size n_batch/n_ubatch for Clef decision models (no KV cache, whole prompt in one ubatch) unless -ub is explicit
+void common_params_apply_clef_defaults(common_params & params, common_decision_type decision_type, uint32_t n_ctx_train);
+
 // note: defines the model, context, samplers, ets. lifetimes
 struct common_init_result {
     common_init_result(common_params & params, bool model_only = false);

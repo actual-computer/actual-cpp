@@ -1317,6 +1317,48 @@ common_gguf_info common_get_gguf_info(const std::string & fname) {
     return info;
 }
 
+void common_params_apply_clef_defaults(common_params & params, common_decision_type decision_type, uint32_t n_ctx_train) {
+    if (decision_type != COMMON_DECISION_TYPE_CLEF && decision_type != COMMON_DECISION_TYPE_CLEF_OMNI) {
+        return;
+    }
+
+    // Clef models have no KV cache (create_memory() == nullptr) and read the whole prompt in a single ubatch.
+    // Respect an explicit --ubatch-size (-ub); otherwise size n_ubatch (and n_batch) so real prompts are not
+    // silently clamped down to the 512-token default.
+    if (params.moe_cache_fit_keep.n_ubatch) {
+        return;
+    }
+
+    constexpr int32_t default_ub  = 8192;
+    constexpr int32_t max_auto_ub = 16384;
+
+    int32_t ub = params.n_ubatch;
+    if (params.moe_cache_fit_keep.n_batch) {
+        ub = params.n_batch;
+    } else if (params.n_ctx > 0) {
+        const int32_t n_ctx_slot = (params.kv_unified || params.n_parallel <= 1)
+            ? params.n_ctx
+            : std::max<int32_t>(1, params.n_ctx / params.n_parallel);
+        ub = std::min<int32_t>(n_ctx_slot, max_auto_ub);
+        if (n_ctx_train > 0) {
+            ub = std::min<int32_t>(ub, (int32_t) std::min<uint32_t>(n_ctx_train, (uint32_t) INT32_MAX));
+        }
+    } else {
+        ub = default_ub;
+        if (n_ctx_train > 0) {
+            ub = std::min<int32_t>(ub, (int32_t) std::min<uint32_t>(n_ctx_train, (uint32_t) INT32_MAX));
+        }
+    }
+    ub = std::max<int32_t>(1, ub);
+
+    if (params.n_ubatch != ub || params.n_batch != ub) {
+        params.n_ubatch = ub;
+        params.n_batch  = ub;
+        LOG_INF("%s: clef decision model reads the whole prompt in one ubatch; setting n_batch = n_ubatch = %d (pass -ub to override)\n",
+                __func__, ub);
+    }
+}
+
 void common_moe_cache_fit(common_params & params) {
     if (!params.moe_cache_fit) {
         return;
@@ -1818,6 +1860,11 @@ bool common_fit_apply(common_params & params, llama_model_params & mparams, llam
 common_init_result::common_init_result(common_params & params, bool model_only) :
     pimpl(new impl{}) {
     common_moe_cache_fit(params);
+
+    if (!model_only && !params.model.path.empty()) {
+        const common_gguf_info info = common_get_gguf_info(params.model.path);
+        common_params_apply_clef_defaults(params, info.decision_type, info.n_ctx_train);
+    }
 
     auto mparams = common_model_params_to_llama(params);
     auto cparams = common_context_params_to_llama(params);
