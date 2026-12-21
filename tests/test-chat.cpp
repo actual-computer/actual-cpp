@@ -8792,6 +8792,42 @@ static void test_inkling2_media_blocks() {
     assert_equals(U + T + "a" + E,                             render({ "a" }));
 }
 
+// Inkling 2: response_format grammar omits thinking blocks when enable_thinking is false
+static void test_inkling2_response_format_thinking_disabled() {
+    LOG_DBG("%s\n", __func__);
+
+    common_chat_templates_ptr tmpls(common_chat_templates_init(nullptr, INKLING2_MIN_TEMPLATE));
+
+    auto make_params = [&](bool enable_thinking) {
+        common_chat_msg msg;
+        msg.role    = "user";
+        msg.content = "Return JSON.";
+
+        common_chat_templates_inputs inputs;
+        inputs.messages              = { msg };
+        inputs.add_generation_prompt = true;
+        inputs.enable_thinking       = enable_thinking;
+        inputs.json_schema           = R"({"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false})";
+        return common_chat_templates_apply(tmpls.get(), inputs);
+    };
+
+    const std::string text_only = R"(<|content_text|>{"ok":true}<|end_message|>)";
+    const std::string with_think = R"(<|content_thinking|>plan<|end_message|><|message_model|><|content_text|>{"ok":true}<|end_message|>)";
+
+    auto accepts = [](const common_chat_params & params, const std::string & output) {
+        auto grammar = build_grammar(params.grammar);
+        return match_string_detailed(fake_tokenize({}, params.generation_prompt + output), grammar.get()).success;
+    };
+
+    const auto enabled  = make_params(true);
+    const auto disabled = make_params(false);
+
+    assert_equals(true,  accepts(enabled,  text_only));
+    assert_equals(true,  accepts(enabled,  with_think));
+    assert_equals(true,  accepts(disabled, text_only));
+    assert_equals(false, accepts(disabled, with_think));
+}
+
 // only the text of media_marker parts gets COMMON_CHAT_MARK_MEDIA, another marker typed in user text stays normal input
 static void test_media_marker_marks() {
     LOG_DBG("%s\n", __func__);
@@ -10253,6 +10289,7 @@ int main(int argc, char ** argv) {
         test_deepseek_v4_tool_result_ordering();
         test_deepseek_v4_1_message_fields();
         test_inkling2_media_blocks();
+        test_inkling2_response_format_thinking_disabled();
         test_media_marker_marks();
         test_raon_prompt();
         test_template_generation_prompt();
