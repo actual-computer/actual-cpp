@@ -69,7 +69,7 @@ struct server_phys_footprint {
     uint64_t lifetime_max = 0;
 };
 
-// The kernel's per-process memory charge (what Activity Monitor shows as Memory). Zeros where unavailable.
+// The kernel's per-process memory charge (what Activity Monitor shows as Memory on macOS; VmRSS/VmHWM on Linux). Zeros where unavailable.
 inline server_phys_footprint server_phys_footprint_read() {
     server_phys_footprint res;
 #if defined(__APPLE__)
@@ -77,6 +77,29 @@ inline server_phys_footprint server_phys_footprint_read() {
     if (proc_pid_rusage(getpid(), RUSAGE_INFO_V6, (rusage_info_t *) &ri) == 0) {
         res.current      = ri.ri_phys_footprint;
         res.lifetime_max = ri.ri_lifetime_max_phys_footprint;
+    }
+#elif defined(__linux__)
+    if (FILE * f = std::fopen("/proc/self/status", "r")) {
+        char line[256];
+        bool has_rss = false;
+        bool has_hwm = false;
+        while (std::fgets(line, sizeof(line), f)) {
+            unsigned long long kb = 0;
+            if (!has_rss && std::sscanf(line, "VmRSS: %llu kB", &kb) == 1) {
+                res.current = (uint64_t) kb*1024;
+                has_rss = true;
+            } else if (!has_hwm && std::sscanf(line, "VmHWM: %llu kB", &kb) == 1) {
+                res.lifetime_max = (uint64_t) kb*1024;
+                has_hwm = true;
+            }
+            if (has_rss && has_hwm) {
+                break;
+            }
+        }
+        std::fclose(f);
+        if (res.lifetime_max < res.current) {
+            res.lifetime_max = res.current;
+        }
     }
 #endif
     return res;

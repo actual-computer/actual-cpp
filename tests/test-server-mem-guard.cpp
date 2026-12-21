@@ -64,9 +64,13 @@ int main() {
         CHECK(ggml_apple_memory_available_pages(total, 900000, 0, 150000, 250000) == 0);
         CHECK(ggml_apple_memory_available_pages(total, 10, 20, 0, 0) == total);
     }
-#if defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__)
     CHECK(server_host_memory_available() > 0);
-    CHECK(server_phys_footprint_read().current > 0);
+    {
+        const server_phys_footprint fp = server_phys_footprint_read();
+        CHECK(fp.current > 0);
+        CHECK(fp.lifetime_max >= fp.current);
+    }
 #endif
 
     if (failures) {
