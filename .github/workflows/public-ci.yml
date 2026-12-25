@@ -110,7 +110,7 @@ jobs:
             -DLLAMA_BUILD_TESTS=ON \
             -DLLAMA_BUILD_UI=OFF \
             -DLLAMA_CURL=OFF
-          cmake --build build -j 4
+          cmake --build build -j 4 -- -k 0 # report every error, not only the first
 
   # The toks families whose vocab GGUFs are not in the tree: rebuilt from pinned Hugging Face revisions (cached),
   # verified against the committed sha256s, then judged by the tokenizer tests (.github/actions/toks-families).
