@@ -4,10 +4,11 @@ This file lists every way this tree differs from upstream llama.cpp. Each file t
 upstream, or is an upstream file missing here belongs to exactly one entry below. `scripts/check-fork-manifest.sh`
 enforces that in CI: a file no entry claims, a pattern that matches nothing, or a file claimed twice fails the check.
 
-Upstream base: `ce045362e1b7d8ee0302c3f39da47a4e481c9e09`
+Upstream base: `76559a2ae2a098a09386e04b0a36d6bce6d0f2d7`
 
 The base is the upstream commit of the last sync. The check verifies it instead of trusting it (see the head of
-`scripts/check_fork_manifest.py`); update the line when upstream is merged.
+`scripts/check_fork_manifest.py`). `scripts/fork-sync.sh start` updates the line when it merges upstream;
+[docs/development/fork-sync.md](docs/development/fork-sync.md) describes the sync.
 
 ## Classes
 
@@ -29,6 +30,8 @@ Reading the entries:
 - Several source files carry hunks of more than one entry. Such a file is listed under the entry that owns most of
   it, or under a "shared files" entry, and the text says what else it carries.
 - Paths are patterns: `*` matches within one path segment, `**` across segments, and a trailing `/` a directory.
+- An `absent` block lists patterns of upstream files this tree does not take. A sync keeps new ones out, and the check
+  fails if one is here unchanged.
 
 ## CUDA
 
@@ -356,6 +359,8 @@ tests/test-metal-cpy-async.cpp
 Route selection, self-tests, pipelines and counters of the Metal entries. `ggml-metal-device.m` also rejects the
 K/V stream index and the gated HC post op (see `kv-streams`), so both run on the CPU for Metal builds.
 `ggml-metal-device.cpp` includes one header twice.
+`CMakeLists.txt` writes a hash of each embedded kernel source into its assembly stub, so that sccache does not reuse an
+object with old kernels. That should be offered upstream.
 
 ```paths
 ggml/src/ggml-metal/CMakeLists.txt
@@ -965,7 +970,8 @@ scripts/ui-assets.cmake
 The README, the contribution and security documents, the pull request template, the public workflows, and the
 edits to upstream documents (the build guide's sections on this tree's kernels, link fixes, notes on pages that
 describe upstream's releases). Upstream's own workflows, actions, issue templates and CODEOWNERS are absent
-because they run on upstream's infrastructure.
+because they run on upstream's infrastructure. `public-upstream-drift.yml` reports every day how far this tree is
+behind upstream, and fails when the oldest unmerged commit is more than 14 days old.
 
 ```paths
 README.md
@@ -985,12 +991,21 @@ docs/development/HOWTO-add-model.md
 grammars/README.md
 ```
 
+```absent
+.github/actions/
+.github/ISSUE_TEMPLATE/
+.github/workflows/
+CODEOWNERS
+```
+
 ### `build-and-test-wiring`: build options and test registration
 
 - Class: INFRA
 
-`tests/CMakeLists.txt` registers the tests of the entries above, and `tests/test-backend-ops.cpp` holds their
-cases and the route counters they check. The root `CMakeLists.txt` adds the `ACI_TOKS` option, a default install
+`tests/fork/` holds what this tree adds to upstream's test files: the `.cmake` files register the tests of the entries
+above, and the `backend-ops-*` files hold their `test-backend-ops` cases (`-eval-<group>`, `-perf-<group>`), the test
+structs, and the route counters they check. `tests/CMakeLists.txt` and the group files of `tests/test-backend-ops/`
+include them, and keep only the edits that have to sit inside upstream's code. The root `CMakeLists.txt` adds the `ACI_TOKS` option, a default install
 rpath for shared-library builds, and a fix for configuring the `llama` app without the tools.
 `.gitattributes` keeps the pre-tokenizer references byte-exact on checkout. `.gitignore` has three entries with
 nothing to ignore (`/.continuation.md`, `local-sdk/`, `/actual-cpp-*.tar.gz/`).
@@ -1001,7 +1016,8 @@ CMakeLists.txt
 .gitignore
 tests/.gitignore
 tests/CMakeLists.txt
-tests/test-backend-ops.cpp
+tests/test-backend-ops/*
+tests/fork/
 ```
 
 ### `model-policy`: retired test models
@@ -1044,6 +1060,8 @@ tools/server/tests/unit/test_ctx_shift.py
 tools/server/tests/unit/test_ignore_eos.py
 tools/server/tests/unit/test_infill.py
 tools/server/tests/unit/test_kv_keep_only_active.py
+tools/server/tests/unit/test_kv_preempt.py
+tools/server/tests/unit/test_llama_serve.py
 tools/server/tests/unit/test_lora.py
 tools/server/tests/unit/test_metrics.py
 tools/server/tests/unit/test_proxy.py
@@ -1051,6 +1069,7 @@ tools/server/tests/unit/test_realtime.py
 tools/server/tests/unit/test_router.py
 tools/server/tests/unit/test_security.py
 tools/server/tests/unit/test_service.py
+tools/server/tests/unit/test_share_prompt.py
 tools/server/tests/unit/test_sleep.py
 tools/server/tests/unit/test_slot_save.py
 tools/server/tests/unit/test_speculative.py
@@ -1069,16 +1088,22 @@ examples/llama.swiftui/llama.swiftui/UI/DownloadButton.swift
 ui/apps/chat/tests/unit/model-families.test.ts
 ```
 
-### `fork-manifest`: this file and its check
+### `fork-manifest`: this file, its check and the upstream sync
 
 - Class: INFRA
+- Tests: `scripts/tests/test_fork_manifest.py`, `scripts/tests/test_fork_sync.py`.
 
 ```paths
 FORK.md
 scripts/check_fork_manifest.py
 scripts/check-fork-manifest.sh
 scripts/fork-delta.sh
+scripts/fork_sync.py
+scripts/fork-sync.sh
 scripts/tests/test_fork_manifest.py
+scripts/tests/test_fork_sync.py
+docs/development/fork-sync.md
+skills/fork-sync/
 ```
 
 ## Unjustified

@@ -89,3 +89,9 @@ inline int server_spec_draft_limit(int n_draft_max, int32_t n_remaining, bool wi
     }
     return n_draft_max;
 }
+
+// Longest draft with which the sampled token and the draft of every slot fit in one batch. All slots count, not only
+// the ones that draft now: a draft that is replayed keeps its length when more slots start to generate.
+inline int server_spec_draft_batch_limit(int n_draft_max, int32_t n_batch, int32_t n_slots) {
+    return std::min<int>(n_draft_max, n_batch / std::max<int32_t>(1, n_slots) - 1);
+}

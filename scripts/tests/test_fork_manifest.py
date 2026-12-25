@@ -166,6 +166,17 @@ class CheckerTest(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("unlisted (only): src/new-upstream.c", res.stderr)
 
+    def test_absent_pattern_refuses_an_unchanged_upstream_file(self):
+        self.repo.commit(extra="```\n\n```absent\nsrc/main.c")
+        res = self.repo.check()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("must be absent: src/main.c: entry docs", res.stderr)
+
+    def test_absent_pattern_accepts_a_missing_upstream_file(self):
+        self.repo.commit(extra="```\n\n```absent\nupstream-*.txt")
+        res = self.repo.check()
+        self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_internal_removals_are_skipped(self):
         self.repo.write("internal/notes.md", "n\n")
         self.repo.write(".oss-export/removals.txt", "internal/\n.oss-export/\n")

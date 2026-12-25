@@ -17,6 +17,10 @@ repository:
 A base given on the command line replaces the recorded one for the delta, and is verified the same way.
 A stale base cannot pass silently either way: the files the sync brought in would show up as unlisted.
 
+Files kept out. An entry may have an ```absent block next to its ```paths block: patterns of upstream files this tree
+does not take. They claim the missing files they match. An unchanged copy of an upstream file under such a pattern fails the check, because it is not part of
+the delta and would otherwise come in with an upstream sync unnoticed.
+
 Paths listed in .oss-export/removals.txt (present only in the internal tree) are not part of the public delta
 and are skipped.
 """
@@ -69,13 +73,13 @@ def parse_manifest(text):
     base = None
     entries = []
     current = None
-    in_paths = False
+    block = None  # the list that the current fenced block fills
     for number, line in enumerate(text.splitlines(), 1):
-        if in_paths:
+        if block is not None:
             if line.strip() == "```":
-                in_paths = False
+                block = None
             elif line.strip():
-                current["patterns"].append((line.strip(), number))
+                block.append((line.strip(), number))
             continue
         m = BASE.match(line)
         if m:
@@ -85,7 +89,7 @@ def parse_manifest(text):
             continue
         m = ENTRY.match(line)
         if m:
-            current = {"id": m.group(1), "name": m.group(2), "cls": None, "patterns": [], "line": number}
+            current = {"id": m.group(1), "name": m.group(2), "cls": None, "patterns": [], "absent": [], "line": number}
             entries.append(current)
             continue
         if line.startswith("## "):
@@ -99,9 +103,11 @@ def parse_manifest(text):
                 raise ManifestError(f"line {number}: entry {current['id']} has two Class lines")
             current["cls"] = m.group(1)
         elif line.strip() == "```paths":
-            in_paths = True
-    if in_paths:
-        raise ManifestError("unterminated ```paths block")
+            block = current["patterns"]
+        elif line.strip() == "```absent":
+            block = current["absent"]
+    if block is not None:
+        raise ManifestError("unterminated ```paths or ```absent block")
     problems = []
     seen = set()
     for e in entries:
@@ -122,6 +128,7 @@ def parse_manifest(text):
 def check_paths(entries, delta):
     """Return (unlisted, stale, double): paths no entry claims, patterns that match nothing, paths claimed twice."""
     compiled = [(e["id"], p, n, pattern_to_regex(p)) for e in entries for p, n in e["patterns"]]
+    absent = [(e["id"], p, pattern_to_regex(p)) for e in entries for p, _ in e["absent"]]
     used = set()
     unlisted = []
     double = []
@@ -131,12 +138,27 @@ def check_paths(entries, delta):
             if regex.match(path):
                 owners.setdefault(entry_id, pattern)
                 used.add((entry_id, pattern))
+        if kind == "gone":
+            for entry_id, pattern, regex in absent:
+                if regex.match(path):
+                    owners.setdefault(entry_id, pattern)
         if not owners:
             unlisted.append((kind, path))
         elif len(owners) > 1:
             double.append((path, sorted(owners.items())))
     stale = [(entry_id, pattern, number) for entry_id, pattern, number, _ in compiled if (entry_id, pattern) not in used]
     return unlisted, stale, double
+
+
+def check_absent(root, base, entries, delta, removals):
+    """[(entry id, path)]: upstream files an ```absent pattern keeps out that are in HEAD unchanged."""
+    patterns = [(e["id"], pattern_to_regex(p)) for e in entries for p, _ in e["absent"]]
+    if not patterns:
+        return []
+    changed = {path for _, path in delta}
+    present = git(root, "ls-tree", "-r", "-z", "--name-only", base).stdout.split("\0")
+    return [(entry_id, path) for path in present for entry_id, regex in patterns
+            if regex.match(path) and path not in changed and not is_removed(path, removals)]
 
 
 def read_removals(root):
@@ -201,6 +223,7 @@ def main(argv=None):
             raise ManifestError("\n".join(problems))
         removals = read_removals(root)
         delta = [(kind, path) for kind, path in compute_delta(root, base) if not is_removed(path, removals)]
+        kept_out = check_absent(root, base, entries, delta, removals)
     except ManifestError as error:
         print(f"fork manifest: {error}", file=sys.stderr)
         return 2
@@ -219,11 +242,14 @@ def main(argv=None):
         claims = ", ".join(f"{entry_id} ('{pattern}')" for entry_id, pattern in owners)
         print(f"claimed twice: {path}: {claims}", file=sys.stderr)
 
+    for entry_id, path in kept_out:
+        print(f"must be absent: {path}: entry {entry_id} keeps this upstream file out", file=sys.stderr)
+
     by_class = {name: 0 for name in CLASSES}
     for e in entries:
         by_class[e["cls"]] += 1
     summary = ", ".join(f"{count} {name}" for name, count in by_class.items())
-    failed = bool(unlisted or stale or double)
+    failed = bool(unlisted or stale or double or kept_out)
     print(f"fork manifest: {len(delta)} paths differ from {base[:12]}, {len(entries)} entries ({summary}): "
           f"{len(unlisted)} unlisted, {len(stale)} stale, {len(double)} claimed twice")
     return 1 if failed else 0
