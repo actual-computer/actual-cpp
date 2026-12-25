@@ -1,4 +1,8 @@
     // MUL_MAT_ID gate and up with the GLU in the few-row kernel: per-token and broadcast input, 12 and 32 tokens
+    // short rows first: the kernel's shared memory limit, set by its first launch, must also hold for the longer rows
+    for (ggml_type type : {GGML_TYPE_Q4_K, GGML_TYPE_Q6_K, GGML_TYPE_Q8_0}) {
+        test_cases.emplace_back(new test_mul_mat_id_few_glu(type, GGML_GLU_OP_SWIGLU, 12, 128, 256, 16, 4, false));
+    }
     test_cases.emplace_back(new test_mul_mat_id_few_glu(GGML_TYPE_Q4_K, GGML_GLU_OP_SWIGLU,     12, 128, 2048, 16, 4, false));
     test_cases.emplace_back(new test_mul_mat_id_few_glu(GGML_TYPE_Q4_K, GGML_GLU_OP_SWIGLU,     12, 128, 2048, 16, 4, true));
     test_cases.emplace_back(new test_mul_mat_id_few_glu(GGML_TYPE_Q8_0, GGML_GLU_OP_GEGLU,      32, 128, 2048, 16, 8, false));
