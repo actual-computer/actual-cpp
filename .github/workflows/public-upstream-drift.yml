@@ -1,0 +1,32 @@
+name: Upstream drift
+
+# Reports how far this tree is behind upstream llama.cpp and what a merge would conflict with today.
+# Read-only: it merges in memory and pushes nothing. It fails when a sync is overdue.
+
+on:
+  schedule:
+    - cron: "43 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    if: github.repository == 'actual-computer/actual-cpp'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Report
+        shell: bash
+        run: |
+          report() { echo '```'; "$@" 2>&1; local rc=$?; echo '```'; return $rc; }
+          rc=0
+          report scripts/upstream-sync.sh --fetch status --max-age-days 14 | tee -a "$GITHUB_STEP_SUMMARY" || rc=$?
+          report scripts/upstream-sync.sh plan | tee -a "$GITHUB_STEP_SUMMARY" || rc=$?
+          report scripts/upstream-sync.sh hotspots | tee -a "$GITHUB_STEP_SUMMARY" || rc=$?
+          exit $rc

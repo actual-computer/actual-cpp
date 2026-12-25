@@ -7,6 +7,9 @@ actual-cpp is a fork of llama.cpp. The upstream instructions below apply here to
 - Issues are off in this repository. Where the text below says to open or search issues, use
   [Discussions](https://github.com/actual-computer/actual-cpp/discussions) here.
 - Work that is not specific to this fork belongs upstream in ggml-org/llama.cpp.
+- Keep fork code in files of its own and leave only the call in upstream's files; every file that differs from upstream
+  needs an entry in [FORK.md](FORK.md). [docs/development/upstream-sync.md](docs/development/upstream-sync.md) covers
+  this and how to merge upstream.
 
 ---
 

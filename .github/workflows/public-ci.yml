@@ -127,7 +127,9 @@ jobs:
           filter: blob:none
           persist-credentials: false
       - name: Checker tests
-        run: python3 -B scripts/tests/test_fork_manifest.py
+        run: |
+          python3 -B scripts/tests/test_fork_manifest.py
+          python3 -B scripts/tests/test_upstream_sync.py
       - name: Check FORK.md against upstream
         run: |
           git fetch --no-tags --filter=blob:none https://github.com/ggml-org/llama.cpp master
