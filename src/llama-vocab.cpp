@@ -2433,6 +2433,14 @@ struct fragment_buffer_variant {
     const uint64_t length;
 };
 
+#if defined(__GNUC__) || defined(__clang__)
+#    define TOKS_FRAME_INLINE inline __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#    define TOKS_FRAME_INLINE __forceinline
+#else
+#    define TOKS_FRAME_INLINE inline
+#endif
+
 struct llama_vocab::impl {
     uint32_t n_token_types = 0; // for BERT-style token types
 
@@ -2506,7 +2514,8 @@ struct llama_vocab::impl {
 
     std::vector<char> precompiled_charsmap;
 
-    // BPE encode through the vendored toks library (exact hf ids) when this vocab's family is verified
+    // encode through the vendored toks library (exact hf ids): a vocab whose GGUF embeds its tokenizer.json, or a BPE
+    // vocab of a verified family
     llama_toks_ptr toks;
 
     impl(const llama_vocab & vocab) : vocab(vocab) {
@@ -2520,6 +2529,22 @@ struct llama_vocab::impl {
 
     void init_toks(const gguf_context * ctx, const LLM_KV & kv);
     void init_toks_impl(const gguf_context * ctx, const LLM_KV & kv);
+    bool init_toks_embedded(const gguf_context * ctx, const LLM_KV & kv);
+    void toks_fell_back(const std::string & text) const;
+
+    // what llama_tokenize puts around a text's own ids when toks encodes the text
+    struct toks_frame {
+        llama_token prefix          = LLAMA_TOKEN_NULL;
+        llama_token suffix          = LLAMA_TOKEN_NULL;
+        bool        warn_double_bos = false;
+        bool        warn_double_eos = false;
+    };
+    // both sit on the path of every toks call, where a short text takes about 150 ns in all
+    TOKS_FRAME_INLINE bool    toks_frame_of(bool add_special, toks_frame & frame) const;
+    TOKS_FRAME_INLINE int32_t toks_frame_finish(const toks_frame & frame, llama_token * tokens, int32_t n_tokens_max, int64_t n) const;
+    bool toks_embedded_keeps_control_tokens(const llama_toks & candidate, std::string & why) const;
+    bool toks_embedded_keeps_plain_text(const llama_toks & candidate, std::string & why) const;
+    std::vector<std::string> toks_native_probes() const;
 
     enum llama_vocab_type get_type() const;
 
@@ -2551,11 +2576,36 @@ struct llama_vocab::impl {
                          bool   add_special,
                          bool   parse_special = false) const;
 
+    // the native tokenizer alone: toks is not consulted
+    std::vector<llama_token> tokenize_native(
+            const std::string & raw_text,
+                         bool   add_special,
+                         bool   parse_special) const;
+
+    int32_t tokenize_toks_into(
+                   const char * text,
+                      int32_t   text_len,
+                  llama_token * tokens,
+                      int32_t   n_tokens_max,
+                         bool   add_special,
+                         bool   parse_special,
+                         bool & used_toks) const;
+
     int32_t tokenize(
                    const char * text,
                       int32_t   text_len,
                   llama_token * tokens,
                       int32_t   n_tokens_max,
+                         bool   add_special,
+                         bool   parse_special) const;
+
+    void tokenize_batch(
+           const char * const * texts,
+                const int32_t * text_lens,
+                       size_t   n_texts,
+          llama_token * const * tokens,
+                const int32_t * n_tokens_max,
+                      int32_t * n_out,
                          bool   add_special,
                          bool   parse_special) const;
 
@@ -3880,7 +3930,7 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
         }
     }
 
-    if (type == LLAMA_VOCAB_TYPE_BPE) {
+    if (type == LLAMA_VOCAB_TYPE_BPE || gguf_find_key(ctx, kv(LLM_KV_TOKENIZER_HF_JSON).c_str()) >= 0) {
         init_toks(ctx, kv);
     }
 }
@@ -3904,8 +3954,174 @@ void llama_vocab::impl::init_toks(const gguf_context * ctx, const LLM_KV & kv) {
     }
 }
 
+// The vocab types the embedded route serves. toks reads the whole text, so the type's own steps before its session
+// (whitespace escaping, the prefix space, the special-token partition) are the embedded tokenizer.json's to do;
+// tokenize() still adds BOS / EOS / SEP itself. A type is listed once tests/toks-fixtures/embedded proves that
+// llama_tokenize returns hf's ids for it.
+// SPM (sentencepiece BPE) is served under two more conditions, toks_embedded_keeps_control_tokens and
+// toks_embedded_keeps_plain_text. Which file such a GGUF may carry is the converter's decision
+// (gguf-py/gguf/hf_tokenizer_json.py).
+static bool toks_embedded_serves(enum llama_vocab_type type) {
+    switch (type) {
+        case LLAMA_VOCAB_TYPE_SPM:
+        case LLAMA_VOCAB_TYPE_BPE:
+        case LLAMA_VOCAB_TYPE_WPM:
+        case LLAMA_VOCAB_TYPE_UGM:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// A chat template is rendered to text and tokenized with parse_special: the native sentencepiece path finds every
+// control token in that text. An embedded file that does not (the Llama 2 tokenizer.json lists <s> and </s> as
+// normalized added tokens, which its own normalizer keeps from ever matching) would turn them into pieces, so a
+// sentencepiece vocab is served from its file only if each control token's text encodes to that token, alone and
+// between letters.
+bool llama_vocab::impl::toks_embedded_keeps_control_tokens(const llama_toks & candidate, std::string & why) const {
+    if (type != LLAMA_VOCAB_TYPE_SPM) {
+        return true;
+    }
+    std::vector<llama_token> got;
+    for (const llama_token id : cache_special_tokens) {
+        const auto & token = id_to_token[id];
+        if (!(token.attr & LLAMA_TOKEN_ATTR_CONTROL) || token.text.empty()) {
+            continue;
+        }
+        got.clear();
+        bool found = llama_toks_encode(candidate, token.text, true, got) && got.size() == 1 && got[0] == id;
+        got.clear();
+        found = found && llama_toks_encode(candidate, "a" + token.text + "a", true, got) &&
+                std::count(got.begin(), got.end(), id) == 1;
+        if (!found) {
+            why = format("the embedded tokenizer.json does not find control token %d '%s' in text", id, token.text.c_str());
+            return false;
+        }
+    }
+    return true;
+}
+
+// The native sentencepiece path follows the GGUF's own settings (tokenizer.ggml.add_space_prefix, the prepend scheme
+// the converter read), and for every such vocab measured it returns the file's ids on text without special tokens. A
+// GGUF whose settings say otherwise than its embedded file (converted with other options, or carrying another
+// revision's file) keeps the tokenization it had: the file is used only if it agrees with the native path on the fixed
+// probes, which contain no special token.
+bool llama_vocab::impl::toks_embedded_keeps_plain_text(const llama_toks & candidate, std::string & why) const {
+    if (type != LLAMA_VOCAB_TYPE_SPM) {
+        return true;
+    }
+    std::vector<llama_token> got;
+    for (size_t i = 0; i < std::size(k_toks_probes); ++i) {
+        for (const bool parse_special : { true, false }) {
+            const std::vector<llama_token> native = tokenize(k_toks_probes[i], false, parse_special); // toks is not set yet
+            got.clear();
+            if (!llama_toks_encode(candidate, k_toks_probes[i], parse_special, got) || got != native) {
+                why = format("the embedded tokenizer.json and the GGUF's sentencepiece settings disagree on plain text "
+                             "(probe %zu, parse_special = %d)", i, parse_special);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// the canary texts for a comparison with the native tokenizer: the fixed probes, and the special tokens inside text
+std::vector<std::string> llama_vocab::impl::toks_native_probes() const {
+    std::vector<std::string> probes(std::begin(k_toks_probes), std::end(k_toks_probes));
+    std::string specials;
+    size_t n_specials = 0;
+    for (const llama_token id : cache_special_tokens) {
+        const std::string & text = id_to_token[id].text;
+        const bool plain = !text.empty() && text.size() <= 64 &&
+            std::all_of(text.begin(), text.end(), [](char c) { return c > ' ' && c < 0x7f; });
+        if (plain && n_specials++ < 64) {
+            specials += "x" + text + "y " + text + " ";
+        }
+    }
+    if (!specials.empty()) {
+        probes.push_back(specials);
+    }
+    return probes;
+}
+
+// The GGUF carries its model's tokenizer.json: serve it through toks once llama_toks_init_embedded's checks and a
+// canary pass. The canary compares toks with the hf ids the converter recorded in the GGUF; a GGUF without them is
+// served only if toks agrees with the native tokenizer on every probe, since nothing else says which of the two is
+// right. Returns false, with the reason logged, when the vocab is left to the other routes.
+bool llama_vocab::impl::init_toks_embedded(const gguf_context * ctx, const LLM_KV & kv) {
+    const int64_t t_start_us = ggml_time_us();
+
+    std::string why;
+    llama_toks_ptr candidate;
+    if (!toks_embedded_serves(type)) {
+        why = "vocab type " + type_name() + " is not served through toks";
+    } else {
+        llama_toks_embedded_keys keys;
+        keys.json          = kv(LLM_KV_TOKENIZER_HF_JSON);
+        keys.token_type    = kv(LLM_KV_TOKENIZER_TOKEN_TYPE);
+        keys.canary_texts  = kv(LLM_KV_TOKENIZER_HF_CANARY_TEXTS);
+        keys.canary_ids    = kv(LLM_KV_TOKENIZER_HF_CANARY_IDS);
+        keys.canary_source = kv(LLM_KV_TOKENIZER_HF_CANARY_SOURCE);
+        const std::vector<std::string> required(std::begin(k_toks_probes), std::end(k_toks_probes));
+        candidate = llama_toks_init_embedded(type, id_to_token, ctx, keys, required, why);
+    }
+
+    if (candidate && !toks_embedded_keeps_control_tokens(*candidate, why)) {
+        candidate.reset();
+    }
+    if (candidate && !toks_embedded_keeps_plain_text(*candidate, why)) {
+        candidate.reset();
+    }
+
+    std::string canary;
+    if (candidate && llama_toks_canary_recorded(*candidate)) {
+        const std::string source = llama_toks_canary_source(*candidate);
+        canary = "hf ids recorded in the GGUF" + (source.empty() ? "" : " by " + source);
+    } else if (candidate) {
+        const std::vector<std::string> probes = toks_native_probes();
+        for (size_t i = 0; i < probes.size() && candidate; ++i) {
+            for (const bool parse_special : { true, false }) {
+                const std::vector<llama_token> native = tokenize(probes[i], false, parse_special); // toks is not set yet
+                std::vector<llama_token> got;
+                if (!llama_toks_encode(*candidate, probes[i], parse_special, got) || got != native) {
+                    why = format("toks disagrees with the native tokenizer on probe %zu (parse_special = %d) and the GGUF "
+                                 "records no hf ids to decide between them", i, parse_special);
+                    candidate.reset();
+                    break;
+                }
+            }
+        }
+        canary = "the native tokenizer";
+    }
+
+    if (!candidate) {
+        LLAMA_LOG_WARN("%s: embedded tokenizer.json not used (%s)\n", __func__, why.c_str());
+        return false;
+    }
+
+    toks = std::move(candidate);
+    LLAMA_LOG_INFO("%s: tokenizer backend = %s (canary: %s), ready in %.1f ms\n", __func__,
+            llama_toks_describe(*toks).c_str(), canary.c_str(), (ggml_time_us() - t_start_us) / 1000.0);
+    return true;
+}
+
 void llama_vocab::impl::init_toks_impl(const gguf_context * ctx, const LLM_KV & kv) {
     const int64_t t_start_us = ggml_time_us();
+
+    // a GGUF that embeds its tokenizer.json is served from it; any failure leaves the vocab to the routes below
+    if (gguf_find_key(ctx, kv(LLM_KV_TOKENIZER_HF_JSON).c_str()) >= 0) {
+        if (llama_toks_disabled()) {
+            LLAMA_LOG_INFO("%s: tokenizer backend = native (disabled by ACI_TOKS=0)\n", __func__);
+            return;
+        }
+        if (init_toks_embedded(ctx, kv)) {
+            return;
+        }
+        if (type != LLAMA_VOCAB_TYPE_BPE) {
+            LLAMA_LOG_INFO("%s: tokenizer backend = native (the embedded tokenizer.json was not used)\n", __func__);
+            return;
+        }
+    }
 
     std::string why;
     llama_toks_ptr candidate = llama_toks_init(tokenizer_pre, id_to_token, ctx, kv(LLM_KV_TOKENIZER_MERGES), why);
@@ -4257,20 +4473,77 @@ static std::string llama_decode_text(const std::string & text) {
     return decoded_text;
 }
 
+// ACI_TOKS_FALLBACK_OVER_BYTES=<n>, for tests: a text longer than n bytes takes the native path as if toks had failed
+static const uint64_t g_toks_fallback_over = [] {
+    const char * env = getenv("ACI_TOKS_FALLBACK_OVER_BYTES");
+    return env ? strtoull(env, nullptr, 10) : UINT64_MAX;
+}();
+
+static inline bool toks_fallback_forced(size_t text_len) {
+    return text_len > g_toks_fallback_over;
+}
+
+// A text toks did not encode is tokenized natively. The ids are then the native tokenizer's, which for a WordPiece,
+// Unigram or sentencepiece vocab can differ from the Hugging Face ids toks returns, so the text is counted
+// (llama_toks_fallback_count) and reported: the first three, then every power of two, so a stream of long texts
+// cannot flood the log.
+void llama_vocab::impl::toks_fell_back(const std::string & text) const {
+    const uint64_t count = llama_toks_note_fallback();
+    if (!llama_toks_fallback_logged(count)) {
+        return;
+    }
+    const std::string reason = toks_fallback_forced(text.size()) ? "ACI_TOKS_FALLBACK_OVER_BYTES"
+                                                           : llama_toks_fallback_reason(*toks, text);
+    const bool differs = type != LLAMA_VOCAB_TYPE_BPE;
+    LLAMA_LOG_WARN("%s: toks did not encode a text of %zu bytes (%s); it was tokenized natively%s (fallback %llu of this "
+                   "process; the next ones are reported at powers of two)\n", __func__, text.size(), reason.c_str(),
+                   differs ? ", and for this vocab type the native ids can differ from Hugging Face's" : "",
+                   (unsigned long long) count);
+}
+
 std::vector<llama_token> llama_vocab::impl::tokenize(
         const std::string & raw_text,
         bool add_special,
         bool parse_special) const {
     GGML_ASSERT(tokenizer && "Tokenizer not initialized. Call llama_vocab::init_tokenizer() first.");
 
+    // toks encodes the whole text, added tokens included, straight into the returned vector, with the ids
+    // llama_tokenize puts around a text for this vocab type (toks_frame_of). A text toks does not encode takes the
+    // native path, and is counted and reported there (toks_fell_back).
+    if (toks && !raw_text.empty()) {
+        if (raw_text.size() <= static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+            std::vector<llama_token> output;
+            const size_t init_cap = (raw_text.size() > 128 ? (raw_text.size() / 2 + 64) : (raw_text.size() + 64)) + 2;
+            output.resize(init_cap);
+            bool used_toks = false;
+            int32_t n = tokenize_toks_into(raw_text.data(), (int32_t) raw_text.size(), output.data(), (int32_t) output.size(), add_special, parse_special, used_toks);
+            if (used_toks && n != std::numeric_limits<int32_t>::min()) {
+                if (n < 0) {
+                    const size_t need = (size_t) (-n);
+                    output.resize(need);
+                    used_toks = false;
+                    n = tokenize_toks_into(raw_text.data(), (int32_t) raw_text.size(), output.data(), (int32_t) output.size(), add_special, parse_special, used_toks);
+                }
+                if (used_toks && n >= 0) {
+                    output.resize((size_t) n);
+                    return output;
+                }
+            }
+        }
+        toks_fell_back(raw_text);
+    }
+
+    return tokenize_native(raw_text, add_special, parse_special);
+}
+
+std::vector<llama_token> llama_vocab::impl::tokenize_native(
+        const std::string & raw_text,
+        bool add_special,
+        bool parse_special) const {
     std::vector<llama_token> output;
     std::forward_list<fragment_buffer_variant> fragment_buffer;
 
-    // toks encodes the whole text, added tokens included; on a toks error the text takes the native path
-    std::vector<llama_token> toks_ids;
-    const bool by_toks = toks && !raw_text.empty() && llama_toks_encode(*toks, raw_text, parse_special, toks_ids);
-
-    if (!raw_text.empty() && !by_toks) {
+    if (!raw_text.empty()) {
         fragment_buffer.emplace_front(raw_text, 0, raw_text.length());
         tokenizer_st_partition(fragment_buffer, parse_special);
     }
@@ -4342,7 +4615,6 @@ std::vector<llama_token> llama_vocab::impl::tokenize(
                 if (add_special) {
                     session->append_bos(output);
                 }
-                output.insert(output.end(), toks_ids.begin(), toks_ids.end());
                 for (const auto & fragment : fragment_buffer) {
                     if (fragment.type == FRAGMENT_BUFFER_VARIANT_TYPE_RAW_TEXT) {
                         std::string text = fragment.raw_text.substr(fragment.offset, fragment.length);
@@ -5100,14 +5372,120 @@ std::vector<char> llama_vocab::get_precompiled_charsmap() const {
     return pimpl->precompiled_charsmap;
 }
 
-int32_t llama_vocab::tokenize(
+// The ids the native tokenizer puts around a text for this vocab type, and the warnings it gives about them: see
+// the matching cases of tokenize_native. False for a type toks never serves (toks_embedded_serves).
+TOKS_FRAME_INLINE bool llama_vocab::impl::toks_frame_of(bool add_special, toks_frame & frame) const {
+    frame = toks_frame();
+    switch (type) {
+        case LLAMA_VOCAB_TYPE_SPM:
+        case LLAMA_VOCAB_TYPE_UGM:
+        case LLAMA_VOCAB_TYPE_BPE:
+            if (add_special && add_bos) {
+                GGML_ASSERT(special_bos_id != LLAMA_TOKEN_NULL);
+                frame.prefix          = special_bos_id;
+                frame.warn_double_bos = true;
+            }
+            if (add_special && add_eos) {
+                GGML_ASSERT(special_eos_id != LLAMA_TOKEN_NULL);
+                frame.suffix          = special_eos_id;
+                frame.warn_double_eos = type == LLAMA_VOCAB_TYPE_BPE;
+            }
+            return true;
+        case LLAMA_VOCAB_TYPE_WPM:
+            if (add_special) {
+                GGML_ASSERT(special_bos_id != LLAMA_TOKEN_NULL);
+                GGML_ASSERT(special_sep_id != LLAMA_TOKEN_NULL);
+                frame.prefix = special_bos_id;
+                frame.suffix = special_sep_id;
+            }
+            return true;
+        default:
+            return false;
+    }
+}
+
+// toks wrote a text's n ids at tokens + (the frame has a prefix), as far as n_tokens_max allowed. Puts the frame
+// around them and returns what llama_tokenize returns: the count, or its negative when tokens is too small.
+TOKS_FRAME_INLINE int32_t llama_vocab::impl::toks_frame_finish(const toks_frame & frame, llama_token * tokens, int32_t n_tokens_max, int64_t n) const {
+    const bool has_prefix = frame.prefix != LLAMA_TOKEN_NULL;
+    const bool has_suffix = frame.suffix != LLAMA_TOKEN_NULL;
+    const uint64_t total = (uint64_t) has_prefix + (uint64_t) n + (uint64_t) has_suffix;
+    if (total >= static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+        LLAMA_LOG_ERROR("%s: tokenization result size %llu exceeds int32_t limit\n", __func__, (unsigned long long) total);
+        return std::numeric_limits<int32_t>::min();
+    }
+    if (tokens == nullptr || n_tokens_max < (int32_t) total) {
+        return -((int32_t) total);
+    }
+    if (has_prefix) {
+        tokens[0] = frame.prefix;
+    }
+    if (has_suffix) {
+        tokens[total - 1] = frame.suffix;
+    }
+    if (frame.warn_double_bos && total >= 2 && tokens[1] == special_bos_id) {
+        LLAMA_LOG_WARN(
+            "%s: Added a BOS token to the prompt as specified by the model but the prompt "
+            "also starts with a BOS token. So now the final prompt starts with 2 BOS tokens. "
+            "Are you sure this is what you want?\n", __FUNCTION__);
+    }
+    if (frame.warn_double_eos && total >= 2 && tokens[total - 2] == special_eos_id) {
+        LLAMA_LOG_WARN(
+            "%s: Added a EOS token to the prompt as specified by the model but the prompt "
+            "also ends with a EOS token. So now the final prompt ends with 2 EOS tokens. "
+            "Are you sure this is what you want?\n", __FUNCTION__);
+    }
+    return (int32_t) total;
+}
+
+// Encodes text with toks into tokens and returns what llama_tokenize returns. used_toks is false, and nothing is
+// returned, when toks did not encode the text: the caller then takes the native path and reports it.
+int32_t llama_vocab::impl::tokenize_toks_into(
+                  const char * text,
+                     int32_t   text_len,
+                 llama_token * tokens,
+                     int32_t   n_tokens_max,
+                        bool   add_special,
+                        bool   parse_special,
+                        bool & used_toks) const {
+    used_toks = false;
+    toks_frame frame;
+    if (!toks || text_len <= 0 || toks_fallback_forced((size_t) text_len) || !toks_frame_of(add_special, frame)) {
+        return 0;
+    }
+
+    const int32_t n_prefix = frame.prefix != LLAMA_TOKEN_NULL ? 1 : 0;
+    const size_t  avail    = (tokens != nullptr && n_tokens_max > n_prefix) ? (size_t) (n_tokens_max - n_prefix) : 0;
+    llama_token * dst      = avail > 0 ? (tokens + n_prefix) : nullptr;
+    const int64_t n        = llama_toks_encode_into(*toks, text, (size_t) text_len, parse_special, dst, avail);
+    if (n < 0) {
+        return 0;
+    }
+
+    used_toks = true;
+    return toks_frame_finish(frame, tokens, n_tokens_max, n);
+}
+
+int32_t llama_vocab::impl::tokenize(
                   const char * text,
                      int32_t   text_len,
                  llama_token * tokens,
                      int32_t   n_tokens_max,
                         bool   add_special,
                         bool   parse_special) const {
-    auto res = tokenize(std::string(text, text_len), add_special, parse_special);
+    if (toks && text_len > 0) {
+        bool used_toks = false;
+        const int32_t n = tokenize_toks_into(text, text_len, tokens, n_tokens_max, add_special, parse_special, used_toks);
+        if (used_toks) {
+            return n;
+        }
+    }
+
+    const std::string raw_text(text, text_len);
+    if (toks && !raw_text.empty()) {
+        toks_fell_back(raw_text);
+    }
+    auto res = tokenize_native(raw_text, add_special, parse_special);
     if (res.size() >= static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
         LLAMA_LOG_ERROR("%s: tokenization result size %zu exceeds int32_t limit\n", __func__, res.size());
         return std::numeric_limits<int32_t>::min();
@@ -5123,6 +5501,79 @@ int32_t llama_vocab::tokenize(
     }
 
     return res.size();
+}
+
+// One toks call for the texts toks takes as a batch; every other text, and every text when toks declines the batch,
+// goes through tokenize() by itself, so each n_out[i] is what llama_tokenize returns for text i.
+void llama_vocab::impl::tokenize_batch(
+           const char * const * texts,
+                const int32_t * text_lens,
+                       size_t   n_texts,
+          llama_token * const * tokens,
+                const int32_t * n_tokens_max,
+                      int32_t * n_out,
+                         bool   add_special,
+                         bool   parse_special) const {
+    toks_frame frame;
+    if (toks && n_texts > 1 && toks_frame_of(add_special, frame)) {
+        const int32_t n_prefix = frame.prefix != LLAMA_TOKEN_NULL ? 1 : 0;
+        std::vector<size_t>        lens(n_texts, 0);
+        std::vector<llama_token *> dsts(n_texts, nullptr);
+        std::vector<size_t>        caps(n_texts, 0);
+        std::vector<int64_t>       raw_n(n_texts, -1);
+
+        for (size_t i = 0; i < n_texts; ++i) {
+            // a text left at length 0 is not handed to toks
+            if (text_lens[i] > 0 && !toks_fallback_forced((size_t) text_lens[i])) {
+                lens[i] = (size_t) text_lens[i];
+                caps[i] = (tokens[i] != nullptr && n_tokens_max[i] > n_prefix) ? (size_t) (n_tokens_max[i] - n_prefix) : 0u;
+                dsts[i] = caps[i] > 0 ? (tokens[i] + n_prefix) : nullptr;
+            }
+        }
+
+        if (llama_toks_encode_batch(*toks, texts, lens.data(), n_texts, parse_special, dsts.data(), caps.data(), raw_n.data())) {
+            for (size_t i = 0; i < n_texts; ++i) {
+                if (lens[i] == 0 || raw_n[i] < 0) {
+                    n_out[i] = tokenize(texts[i], text_lens[i], tokens[i], n_tokens_max[i], add_special, parse_special);
+                } else {
+                    n_out[i] = toks_frame_finish(frame, tokens[i], n_tokens_max[i], raw_n[i]);
+                }
+            }
+            return;
+        }
+    }
+
+    for (size_t i = 0; i < n_texts; ++i) {
+        n_out[i] = tokenize(texts[i], text_lens[i], tokens[i], n_tokens_max[i], add_special, parse_special);
+    }
+}
+
+int32_t llama_vocab::tokenize(
+                  const char * text,
+                     int32_t   text_len,
+                 llama_token * tokens,
+                     int32_t   n_tokens_max,
+                        bool   add_special,
+                        bool   parse_special) const {
+    return pimpl->tokenize(text, text_len, tokens, n_tokens_max, add_special, parse_special);
+}
+
+void llama_vocab::tokenize_batch(
+           const char * const * texts,
+                const int32_t * text_lens,
+                       size_t   n_texts,
+          llama_token * const * tokens,
+                const int32_t * n_tokens_max,
+                      int32_t * n_out,
+                         bool   add_special,
+                         bool   parse_special) const {
+    pimpl->tokenize_batch(texts, text_lens, n_texts, tokens, n_tokens_max, n_out, add_special, parse_special);
+}
+
+void llama_vocab::set_toks_n_threads(int32_t n_threads) const {
+    if (pimpl->toks) {
+        llama_toks_set_n_threads(*pimpl->toks, n_threads);
+    }
 }
 
 std::vector<llama_token> llama_vocab::tokenize(
@@ -5171,6 +5622,24 @@ std::string llama_vocab::detokenize(const std::vector<llama_token> & tokens, boo
 
 void llama_vocab::print_info() const {
     pimpl->print_info();
+}
+
+const struct toks_ctx * llama_vocab::toks_raw_ctx() const {
+    return pimpl->toks ? llama_toks_raw_ctx(*pimpl->toks) : nullptr;
+}
+
+bool llama_vocab::toks_reinit_scratch() const {
+    return pimpl->toks ? llama_toks_reinit_scratch(*pimpl->toks) : false;
+}
+
+void llama_vocab::toks_clear_scratch() const {
+    if (pimpl->toks) {
+        llama_toks_clear_scratch(*pimpl->toks);
+    }
+}
+
+llama_toks_scratch_stats llama_vocab::toks_scratch_stats() const {
+    return pimpl->toks ? llama_toks_scratch_stats_get(*pimpl->toks) : llama_toks_scratch_stats{};
 }
 
 //
@@ -5290,6 +5759,25 @@ int32_t llama_tokenize(
                         bool   add_special,
                         bool   parse_special) {
     return vocab->tokenize(text, text_len, tokens, n_tokens_max, add_special, parse_special);
+}
+
+void llama_tokenize_batch(
+    const struct llama_vocab * vocab,
+          const char * const * texts,
+               const int32_t * text_lens,
+                      size_t   n_texts,
+         llama_token * const * tokens,
+               const int32_t * n_tokens_max,
+                     int32_t * n_out,
+                        bool   add_special,
+                        bool   parse_special) {
+    vocab->tokenize_batch(texts, text_lens, n_texts, tokens, n_tokens_max, n_out, add_special, parse_special);
+}
+
+void llama_vocab_set_tokenize_threads(
+    const struct llama_vocab * vocab,
+                     int32_t   n_threads) {
+    vocab->set_toks_n_threads(n_threads);
 }
 
 int32_t llama_token_to_piece(

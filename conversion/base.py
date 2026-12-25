@@ -118,6 +118,9 @@ class ModelBase:
     disable_mistral_community_chat_template: bool = False
     sentence_transformers_dense_modules: bool = False
 
+    # embed the model's tokenizer.json (tokenizer.huggingface.json) when it has one; --no-tokenizer-json clears it
+    embed_tokenizer_json: bool = True
+
     # MTP (multi-token prediction) export modes; set by main() before instantiation.
     # Architectures that implement the filtering/export behavior opt in by
     # setting supports_mtp_export = True on their model class or a mixin.
@@ -2017,6 +2020,40 @@ class TextModel(ModelBase):
         if not self.ple_only:
             logger.info("Set model tokenizer")
             self.set_vocab()
+            if self.embed_tokenizer_json:
+                self._embed_tokenizer_json()
+
+    def _embed_tokenizer_json(self) -> None:
+        """Write a tokenizer.json for the model and hf tokenizers' ids for the canary probes into the GGUF, so llama.cpp
+        tokenizes through toks from the file itself. gguf.hf_tokenizer_json.choose_embedding decides which file, if
+        any: the model's own when the tokenizer transformers loads returns the same ids, else that tokenizer's
+        pipeline when the model's sentencepiece file confirms it; otherwise the GGUF stays as it was. The file must
+        then describe the vocab just written, the way the loader will check it."""
+        from gguf import hf_tokenizer_json
+
+        kv = self.gguf_writer.kv_data[0]
+        if gguf.Keys.Tokenizer.LIST not in kv or gguf.Keys.Tokenizer.MODEL not in kv:
+            return
+        try:
+            chosen = hf_tokenizer_json.choose_embedding(self.dir_model)
+            types = kv[gguf.Keys.Tokenizer.TOKEN_TYPE].value if gguf.Keys.Tokenizer.TOKEN_TYPE in kv else None
+            tokens = [t.decode("utf-8", "surrogateescape") if isinstance(t, (bytes, bytearray)) else t
+                      for t in kv[gguf.Keys.Tokenizer.LIST].value]
+            refusal = hf_tokenizer_json.vocab_refusal(kv[gguf.Keys.Tokenizer.MODEL].value, tokens, types, chosen.data)
+            if refusal is None and types is not None:
+                refusal = hf_tokenizer_json.canary_refusal(kv[gguf.Keys.Tokenizer.MODEL].value, tokens, types,
+                                                           chosen.data, chosen.texts, chosen.ids)
+            if refusal is not None:
+                raise hf_tokenizer_json.NotEmbedded(refusal)
+        except hf_tokenizer_json.NotEmbedded as e:
+            logger.warning(f"tokenizer.json not embedded: {e}")
+            return
+        except Exception as e:
+            logger.warning(f"tokenizer.json not embedded: {type(e).__name__}: {e}")
+            return
+        hf_tokenizer_json.add_to_writer(self.gguf_writer, chosen.data, chosen.texts, chosen.ids, chosen.source)
+        logger.info(f"gguf: embedded {chosen.origin} ({len(chosen.data)} bytes) with {len(chosen.texts)} canary probes "
+                    f"from {chosen.source}")
 
     def set_gguf_parameters(self):
         self.gguf_writer.add_block_count(self.block_count)
@@ -2341,6 +2378,9 @@ class TextModel(ModelBase):
         if chkhsh == "1f9825a388f700a6b591722f17d470cbbcf10973ece35d2fd14239a14110ae1a":
             # ref: https://huggingface.co/IFM/K2-Horizon-0.9B
             res = "k2-horizon"
+        if chkhsh == "36cd2e1390b34ff13363d5ed693942712be1eb2a2313a6d9990261b3052bd8a4":
+            # ref: https://huggingface.co/sarvamai/sarvam-30b
+            res = "sarvam-moe"
         if chkhsh == "a39372c92460bbbac950b7bc25ddc61768b9aa10ae4bd07d3336ef66f6b9fd41":
             # ref: https://huggingface.co/jingyaogong/minimind-3
             res = "gpt-2"

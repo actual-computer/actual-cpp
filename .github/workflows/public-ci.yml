@@ -47,7 +47,10 @@ jobs:
             # (no simdgroup matrix multiply, no tensor API), so the tests that drive those kernels cannot
             # run here: test-backend-ops-metal-*, test-metal-*, test-kv-seq-blocks-auto and
             # test-ssm-beta-alpha-cat. They run on Apple silicon hardware before every release.
-            ctest_exclude: '^(test-tokenizers-ggml-vocabs|test-llama-context|test-speculative-rejection-sampling|test-qwen4exp-mtp-metal|test-backend-ops-metal-.*|test-metal-.*|test-kv-seq-blocks-auto|test-ssm-beta-alpha-cat)$'
+            # test-mtmd-model runs every multimodal projector on each backend with random weights. On the
+            # paravirtual device it does not finish inside the 900 s test limit (three runs in a row); on Apple
+            # silicon hardware it passes (98 cases) and runs there with the tests above.
+            ctest_exclude: '^(test-tokenizers-ggml-vocabs|test-llama-context|test-speculative-rejection-sampling|test-qwen4exp-mtp-metal|test-backend-ops-metal-.*|test-metal-.*|test-kv-seq-blocks-auto|test-ssm-beta-alpha-cat|test-mtmd-model)$'
           - name: windows-x64-cpu
             os: windows-2025
             cmake_args: -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF
@@ -109,6 +112,23 @@ jobs:
             -DLLAMA_CURL=OFF
           cmake --build build -j 4
 
+  # The toks families whose vocab GGUFs are not in the tree: rebuilt from pinned Hugging Face revisions (cached),
+  # verified against the committed sha256s, then judged by the tokenizer tests (.github/actions/toks-families).
+  toks-families:
+    if: >-
+      github.repository == 'actual-computer/actual-cpp' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == 'actual-computer/actual-cpp' ||
+       contains(fromJSON('["OWNER","MEMBER"]'), github.event.pull_request.author_association))
+    name: toks families (linux-x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/toks-families
+
   # No build: checks that every file that differs from upstream llama.cpp is listed in FORK.md. Reads commits and
   # trees only, and fetches upstream's master to confirm the recorded upstream base is the merge base.
   fork-manifest:
@@ -130,6 +150,8 @@ jobs:
         run: |
           python3 -B scripts/tests/test_fork_manifest.py
           python3 -B scripts/tests/test_upstream_sync.py
+      - name: toks canary probes
+        run: python3 -B scripts/tests/test_toks_canary_probes.py
       - name: Check FORK.md against upstream
         run: |
           git fetch --no-tags --filter=blob:none https://github.com/ggml-org/llama.cpp master
