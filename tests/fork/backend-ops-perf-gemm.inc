@@ -1,7 +1,19 @@
-    // Qwen3.8-27B Q4_K_M FFN block, fused and unfused, alternated (GB10 kqf16_glu)
-    for (int rep = 0; rep < 2; ++rep) {
-        for (bool fused : {false, true}) {
-            test_cases.emplace_back(new test_kqf16_ffn_block(GGML_TYPE_Q6_K, 5120, 17408, 2048, fused));
+    // Qwen3.8-27B Q4_K_M projections at a 2048-token ubatch: ffn gate/up, ffn_down (Q4_K and Q6_K), qkv
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 17408, 2048,  5120, {1, 1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32,  5120, 2048, 17408, {1, 1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q6_K, GGML_TYPE_F32,  5120, 2048, 17408, {1, 1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q6_K, GGML_TYPE_F32, 10240, 2048,  5120, {1, 1}, {1, 1}));
+
+    for (int bs : {6, 7}) {
+        for (ggml_type type_a : all_types) {
+            test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 4096, bs, 14336, {1, 1}, {1, 1}));
+        }
+    }
+
+    // Qwen3.8-27B Q8_0 prefill projections (gate/up, down, qkv, o)
+    for (int bs : {32, 64, 128, 256, 512, 2048}) {
+        for (auto [m, k] : std::vector<std::pair<int, int>>{{17408, 5120}, {5120, 17408}, {10240, 5120}, {5120, 6144}}) {
+            test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, m, bs, k, {1, 1}, {1, 1}));
         }
     }
 
@@ -35,9 +47,3 @@
             test_cases.emplace_back(new test_mul_mat_q4k_ffn(2048, n_ff, t, GGML_TYPE_Q4_K));
         }
     }
-
-    // Qwen3.8-27B linear-attention layer at a 2048-token ubatch (16 q/k heads, 48 v heads, head 128)
-    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 128, 2048, 1, 3));
-    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 128,  512, 1, 3));
-    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 128,   16, 1, 3));
-    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 128,    1, 1, 3));

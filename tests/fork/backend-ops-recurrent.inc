@@ -1,3 +1,46 @@
+// the v or state rows start 4 bytes past a 16-byte boundary (no 16-byte row copies)
+struct test_gated_delta_net_misaligned : public test_gated_delta_net {
+    const bool misaligned_state;
+    const bool misaligned_v;
+
+    test_gated_delta_net_misaligned(int64_t head_count, int64_t head_size, int64_t n_seq_tokens, int64_t n_seqs, int v_repeat,
+            bool misaligned_state, bool misaligned_v)
+        : test_gated_delta_net(GGML_TYPE_F32, head_count, head_size, n_seq_tokens, n_seqs, v_repeat),
+          misaligned_state(misaligned_state), misaligned_v(misaligned_v) {}
+
+    std::string vars() override {
+        return test_gated_delta_net::vars() + "," + VARS_TO_STR2(misaligned_state, misaligned_v);
+    }
+
+    ggml_tensor * new_tensor(ggml_context * ctx, bool misaligned, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3) {
+        if (!misaligned) {
+            return ggml_new_tensor_4d(ctx, type, ne0, ne1, ne2, ne3);
+        }
+        const size_t  row_bytes = ne0 * ggml_type_size(type);
+        ggml_tensor * storage   = ggml_new_tensor_1d(ctx, type, ne0 * ne1 * ne2 * ne3 + 1);
+        return ggml_view_4d(ctx, storage, ne0, ne1, ne2, ne3, row_bytes, row_bytes * ne1, row_bytes * ne1 * ne2, ggml_type_size(type));
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        const int64_t v_heads = head_count * v_repeat;
+        ggml_tensor * q     = ggml_new_tensor_4d(ctx, type, head_size, head_count, n_seq_tokens, n_seqs);
+        ggml_tensor * k     = ggml_new_tensor_4d(ctx, type, head_size, head_count, n_seq_tokens, n_seqs);
+        ggml_tensor * v     = new_tensor(ctx, misaligned_v, head_size, v_heads, n_seq_tokens, n_seqs);
+        ggml_tensor * g     = ggml_new_tensor_4d(ctx, type, 1, v_heads, n_seq_tokens, n_seqs);
+        ggml_tensor * beta  = ggml_new_tensor_4d(ctx, type, 1, v_heads, n_seq_tokens, n_seqs);
+        ggml_tensor * state = new_tensor(ctx, misaligned_state, head_size, head_size, v_heads, n_seqs);
+        ggml_set_name(q,     "q");
+        ggml_set_name(k,     "k");
+        ggml_set_name(v,     "v");
+        ggml_set_name(g,     "g");
+        ggml_set_name(beta,  "beta");
+        ggml_set_name(state, "state");
+        q = ggml_l2_norm(ctx, q, 1e-6f);
+        k = ggml_l2_norm(ctx, k, 1e-6f);
+        return ggml_gated_delta_net_ext(ctx, q, k, v, g, beta, state, nullptr, nullptr, nullptr, nullptr, false);
+    }
+};
+
 struct test_gdn_extreme_gate : public test_gated_delta_net {
     const bool mixed;
     explicit test_gdn_extreme_gate(bool mixed, int64_t tokens = 128, int64_t sequences = 1)
@@ -30,7 +73,7 @@ struct test_gdn_extreme_gate : public test_gated_delta_net {
 // The written-back conv_cache contents are compared as a test output in addition to the conv
 // output. Qwen3.8 applies SSM_CONV -> SILU without a bias (qwen35.cpp:395-398); Mamba-style
 // models insert the ADD — both forms are covered.
-struct test_ssm_conv_state_chain : public test_case {
+struct test_ssm_conv_state_chain : public fork_test_case<TEST_GROUP_RECURRENT> {
     const int64_t d_conv;    // conv kernel size (Qwen3.8: 4)
     const int64_t channels; // conv channels (Qwen3.8: 10240; must be % 128 == 0 for the fusion)
     const int64_t n_tokens;
@@ -175,7 +218,7 @@ struct test_ssm_conv_state_chain : public test_case {
 //             2 = 2-D reshape then SILU (Kimi-Linear). 1 and 2 leave the conv unfused from the SILU.
 //   fold:     the snapshot views are 2-D, [3, channels*n_seqs] with the sequences folded into dim 1, which is valid
 //             in the reference layout only.
-struct test_conv_chain_exact : public test_case {
+struct test_conv_chain_exact : public fork_test_case<TEST_GROUP_RECURRENT> {
     const int64_t channels;
     const int64_t n_tokens;
     const int64_t n_seqs;
@@ -327,7 +370,7 @@ struct test_conv_chain_exact : public test_case {
 // ADD_SOFTPLUS_MUL: the Qwen3.8 GDN decay gate (src/models/qwen35.cpp:373-377):
 //   alpha [num_v_heads, n_tokens, n_seqs] + ssm_dt [num_v_heads] -> SOFTPLUS -> * ssm_a [num_v_heads]
 // with ssm_dt/ssm_a broadcast along dim 0, as the model's 1-D [ssm_dt_rank] tensors are.
-struct test_add_softplus_mul : public test_case {
+struct test_add_softplus_mul : public fork_test_case<TEST_GROUP_RECURRENT> {
     const int64_t dt_rank;    // num_v_heads
     const int64_t n_tokens;
     const int64_t n_seqs;

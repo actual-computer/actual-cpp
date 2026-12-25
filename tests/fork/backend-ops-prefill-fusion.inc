@@ -1,4 +1,4 @@
-struct test_rms_silu_projection : public test_case {
+struct test_rms_silu_projection : public fork_test_case<TEST_GROUP_FUSION> {
     const int64_t cols, tokens;
     const int mode;
     test_rms_silu_projection(int64_t cols, int64_t tokens, int mode) : cols(cols), tokens(tokens), mode(mode) {}
@@ -81,7 +81,7 @@ static const char * pf_fusion_unsupported(ggml_backend_t backend) {
         "needs the GB10 fused Q4_K/Q6_K GEMM";
 }
 
-struct test_pf_fusion_exact : public test_case {
+struct test_pf_fusion_exact : public fork_test_case<TEST_GROUP_FUSION> {
     double max_nmse_err() override { return 0.0; }
     double err(const float * a, const float * b, size_t n) override {
         double e = 0.0;
@@ -400,7 +400,7 @@ struct test_kqf16_ffn_exact : public test_pf_fusion_exact {
 
 // perf: the FFN block (gate, up, swiglu, ffn_down) fused (kqf16_glu on GB10) or with the swiglu output marked as an
 // output so it runs unfused.
-struct test_kqf16_ffn_block : public test_case {
+struct test_kqf16_ffn_block : public fork_test_case<TEST_GROUP_FUSION> {
     const ggml_type type_down;
     const int64_t n_embd, n_ff, t;
     const bool fused;
@@ -545,7 +545,7 @@ struct test_pf_silu_emit : public test_pf_fusion_exact {
     }
 };
 
-struct test_residual_rms_mul : public test_case {
+struct test_residual_rms_mul : public fork_test_case<TEST_GROUP_FUSION> {
     const int64_t cols, rows;
     const int mode;
     test_residual_rms_mul(int64_t cols, int64_t rows, int mode) : cols(cols), rows(rows), mode(mode) {}
@@ -569,7 +569,7 @@ struct test_residual_rms_mul : public test_case {
     }
 };
 
-struct test_q8_mmq_pair : public test_case {
+struct test_q8_mmq_pair : public fork_test_case<TEST_GROUP_FUSION> {
     const int64_t m, n, k;
     const int mode;
     test_q8_mmq_pair(int64_t m, int64_t n, int64_t k, int mode) : m(m), n(n), k(k), mode(mode) {}
@@ -588,7 +588,7 @@ struct test_q8_mmq_pair : public test_case {
     }
 };
 
-struct test_q8_swiglu_mmq : public test_case {
+struct test_q8_swiglu_mmq : public fork_test_case<TEST_GROUP_FUSION> {
     const int64_t m, n, k;
     const int mode;
     const ggml_type type_w;

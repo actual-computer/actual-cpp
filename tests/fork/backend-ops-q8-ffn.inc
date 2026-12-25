@@ -7,7 +7,7 @@
 //         scales do not fit the swiglu allocation: the fusion must be refused and nothing written past it.
 // mode 4: as 2, then the same FFN through ggml_gallocr in a graph where the allocator places the swiglu tensor on
 //         x (x is freed after up): the fusion must be refused and the result equal the unfused one exactly.
-struct test_q8_0_ffn_swiglu : public test_case {
+struct test_q8_0_ffn_swiglu : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n_embd, n_ff, t;
     const int mode;
 
@@ -209,7 +209,7 @@ struct test_q8_0_ffn_swiglu : public test_case {
 // GGML_OP_MUL_MAT with src0 q8_0 and src1 a row view of a wider f32 tensor (the row padding of the k_v cases of
 // test_mul_mat); mode 1 plants an all-zero block, a 1000.0 outlier in every third row and a tiny-magnitude block,
 // the edge cases of a per-32-block activation quantization (Metal int8 Q8_0 GEMM)
-struct test_mul_mat_q8_0_blocks : public test_case {
+struct test_mul_mat_q8_0_blocks : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t m;
     const int64_t n;
     const int64_t k;

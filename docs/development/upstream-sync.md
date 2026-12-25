@@ -32,7 +32,7 @@ A line of ours in an upstream file can conflict in every sync. A file of ours ca
 1. Put the code in a new file of its own, and leave only the call in upstream's file. `mmq-q4k-gemm.cu`, `gemm-ring-gate.h` and `server-prefill-budget.h` are examples.
 2. Add lines to upstream's code; avoid rewriting, moving or reformatting it. Do not mix cleanup of upstream code into the change: send that upstream.
 3. Give it a switch that restores upstream's behavior. The switch makes a regression after a sync quick to find.
-4. Put its tests in a new file. Register them in `tests/fork/*.cmake`, and put `test-backend-ops` cases in `tests/fork/backend-ops-*.inc`.
+4. Put its tests in a new file. Register them in `tests/fork/*.cmake`, and put `test-backend-ops` structs and cases in `tests/fork/backend-ops-*.inc`, by upstream's op group. A new struct derives from `fork_test_case<group>`, or from the upstream test it extends.
 5. Add an entry to FORK.md with its class, hardware, switch, tests and measurement. CI fails without one.
 6. If it is not specific to this fork, offer it upstream. An accepted patch is one that no sync has to carry. The entries marked `Offer upstream: yes` are the queue.
 

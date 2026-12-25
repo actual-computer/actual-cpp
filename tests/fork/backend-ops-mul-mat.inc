@@ -17,7 +17,7 @@
 // in its own graph, which fences cross-node reuse by design.
 
 // shared input + in-place write (CPY into a VIEW of the input) between two MUL_MATs
-struct test_mul_mat_shared_input_inplace : public test_case {
+struct test_mul_mat_shared_input_inplace : public fork_test_case<TEST_GROUP_GEMM> {
     const ggml_type type_w; // weight type of both consumers
     const int64_t n;        // output columns per weight
     const int64_t k;        // reduction dim
@@ -89,7 +89,7 @@ struct test_mul_mat_shared_input_inplace : public test_case {
 // shared-quantization entry left by one evaluation matches the first consumer of the next one.
 // graph_replay_reps re-randomizes x between evaluations (and the CUDA backend captures and replays
 // a graph), so an entry that survives an evaluation boundary produces stale outputs.
-struct test_mul_mat_shared_input_replay : public test_case {
+struct test_mul_mat_shared_input_replay : public fork_test_case<TEST_GROUP_GEMM> {
     const ggml_type type_w;
     const int64_t n;
     const int64_t k;
@@ -140,27 +140,6 @@ struct test_mul_mat_shared_input_replay : public test_case {
 // per device, weight type, row length and column count; GGML_CUDA_MMQ_FEW=0 turns it off, =all takes every mat-mul
 // the kernel supports.
 
-// 1 when the backend routes such a MUL_MAT to the kernel, 0 when not, -1 off CUDA.
-static int64_t cuda_mmq_few_routed(ggml_backend_t backend, ggml_type type, int64_t k, int64_t m, int64_t n) {
-    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
-    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
-    if (reg == nullptr) {
-        return -1;
-    }
-    using routed_t = int64_t (*)(ggml_backend_t, int, int64_t, int64_t, int64_t);
-    auto fn = (routed_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_mmq_few_routed");
-    return fn ? fn(backend, (int) type, k, m, n) : -1;
-}
-
-// Overrides the kernel's mode on the CUDA backend (0 off, -1 back to the environment); returns the previous override.
-static int cuda_mmq_few_set_mode(ggml_backend_t backend, int mode) {
-    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
-    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
-    using set_mode_t = int (*)(int);
-    auto fn = reg ? (set_mode_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_mmq_few_set_mode") : nullptr;
-    return fn ? fn(mode) : -1;
-}
-
 // The kernel's shape contract: 1 to 32 columns, rows of whole 256-value units, and a whole number of ring stages per row
 // (2 units per stage, 1 for Q6_K, three or four column groups and the 32-row tiles of two column groups on tall matrices).
 static bool cuda_mmq_few_shape_supported(ggml_backend_t backend, ggml_type type, int64_t m, int64_t n, int64_t k) {
@@ -184,7 +163,7 @@ static bool cuda_mmq_few_shape_supported(ggml_backend_t backend, ggml_type type,
 // off: a mat-mul the kernel did not take must not change by a bit, and with `signs` (src1 of +1 and -1 in equal parts,
 // which every activation quantizer represents exactly) a mat-mul it took must agree with MMVQ / MMQ to the rounding of
 // the src1 scales, which a wrong row, scale or min in the kernel does not.
-struct test_mul_mat_few : public test_case {
+struct test_mul_mat_few : public fork_test_case<TEST_GROUP_GEMM> {
     const ggml_type type_a;
     const int64_t m;
     const int64_t n;
@@ -324,7 +303,7 @@ static int64_t cuda_mmq_few_supported(ggml_backend_t backend, const ggml_tensor 
 // default routes; every other compute capability routes nothing, so its mat-muls keep MMVQ and MMQ. The case also checks
 // that a quantized MUL_MAT with an F16 src1 never reaches the kernel: the backend does not take the op and the kernel's
 // own check declines it.
-struct test_mul_mat_few_routes : public test_case {
+struct test_mul_mat_few_routes : public fork_test_case<TEST_GROUP_GEMM> {
     std::string vars() override { return "mmq_few_routes"; }
 
     const char * unsupported_reason(ggml_backend_t backend) override {
@@ -512,7 +491,7 @@ struct test_mul_mat_few_routes : public test_case {
 // loads rows in 16-byte pieces). The case is routed to the kernel on DGX Spark and with GGML_CUDA_MMQ_FEW=all or
 // upstream, and must keep MMVQ (4 columns) or MMQ (13) in every mode: no kernel launch, bitwise equal to the kernel-off
 // path.
-struct test_mul_mat_few_unaligned_view : public test_case {
+struct test_mul_mat_few_unaligned_view : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t m;
     const int64_t n;
     const int64_t k;
@@ -605,7 +584,7 @@ struct test_mul_mat_few_unaligned_view : public test_case {
 // Two few-row mat-muls of one input: when the kernel takes both and their weight types share a src1 layout (with or
 // without block sums), the second reuses the first one's src1 image, and never otherwise (a Q4_K and a Q6_K reader
 // each quantize). The stale-image and replay hazards are covered by the shared_input cases at few-row batch sizes.
-struct test_mul_mat_few_shared : public test_case {
+struct test_mul_mat_few_shared : public fork_test_case<TEST_GROUP_GEMM> {
     const ggml_type type_w1;
     const ggml_type type_w2;
     const int64_t n;
@@ -692,7 +671,7 @@ static double soa_test_max_abs_diff(const float * a, const float * b, size_t n) 
 // GGUF base (views are never repacked), subtracted. With `few` the GGUF weight is a plain compute-buffer tensor (never
 // repacked either), which the few-row MMQ kernel takes where a view is left to MMVQ / MMQ: where the kernel is routed
 // the case compares its SoA reader with its GGUF reader, elsewhere the MMVQ / MMQ readers as before.
-struct test_mul_mat_q8_0_soa_bitwise : public test_case {
+struct test_mul_mat_q8_0_soa_bitwise : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n; // output columns per weight
     const int64_t k; // reduction dim (must be a multiple of 256 for the repack)
     const int64_t t; // input rows (1..8 -> MMVQ, >=9 -> MMQ on sm_120)
@@ -786,7 +765,7 @@ struct test_mul_mat_q8_0_soa_bitwise : public test_case {
 // (sliced in 2048-token pieces above 2048, split-K for narrow outputs such as n = 1024); any other t reads the
 // repacked weight through the SoA MMQ loader (soa_gemm_expected). The GEMM
 // computes MMQ's int32 per-32 dots and differs only in the fp32 accumulation order.
-struct test_mul_mat_q8_0_soa_gemm : public test_case {
+struct test_mul_mat_q8_0_soa_gemm : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n; // weight rows (output columns); multiple of 256 for the GEMM
     const int64_t k; // reduction dim; multiple of 512 for the GEMM
     const int64_t t; // tokens
@@ -840,7 +819,7 @@ struct test_mul_mat_q8_0_soa_gemm : public test_case {
 // rings_sm120 are the expected launch counts with the ring on (one per 2048-token slice at or above the minimum;
 // split-K slices are one launch); rings_sm120 < 0 means the GEMM does not take the batch on sm_120 (the SoA GEMM needs
 // whole tiles of >= 2048 tokens there, the int8 Q4_K GEMM whole 2048-token slices).
-struct test_mul_mat_gemm_ring : public test_case {
+struct test_mul_mat_gemm_ring : public fork_test_case<TEST_GROUP_GEMM> {
     const ggml_type type;
     const int64_t n, k, t, rings, rings_sm120;
     bool on_sm120 = false;
@@ -897,7 +876,7 @@ struct test_mul_mat_gemm_ring : public test_case {
 // (a 2048 slice and a 1024 tail) must equal, bit for bit, the same rows of the 4096-token
 // batch (two 2048 slices). n = 1024, k = 5120 picks a split-K count that depends on the
 // slice size, so the tail must use the full slice's count.
-struct test_mul_mat_q8_0_soa_batch_invariance : public test_case {
+struct test_mul_mat_q8_0_soa_batch_invariance : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n;
     const int64_t k;
     const int64_t t;
@@ -961,7 +940,7 @@ struct test_mul_mat_q8_0_soa_batch_invariance : public test_case {
 // Two plain SoA GEMMs on one computed input, not adjacent (no pair fusion), run as a whole graph: the second
 // consumer reads the X image the first one published to the shared cache (soa_x_quant). At a ragged t the image is
 // padded to whole token tiles, so publisher and consumer must agree on the padded layout.
-struct test_mul_mat_q8_0_soa_shared_x : public test_case {
+struct test_mul_mat_q8_0_soa_shared_x : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n;
     const int64_t k;
     const int64_t t;
@@ -1019,7 +998,7 @@ struct test_mul_mat_q8_0_soa_shared_x : public test_case {
 // above it the SoA FFN arm (dual gate/up
 // tile emitting the down projection's X), or with gate_out (gate also a graph output, so the four nodes cannot
 // fuse) the SoA GEMM pair and swiglu arms.
-struct test_mul_mat_q8_0_soa_ffn : public test_case {
+struct test_mul_mat_q8_0_soa_ffn : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n_embd;
     const int64_t n_ff;
     const int64_t t;
@@ -1102,7 +1081,7 @@ struct test_mul_mat_q8_0_soa_ffn : public test_case {
 // int8 Q4_K GEMM (CUDA GB10 default; mmq-q4k-gemm.cu) against the CPU reference: a plain Q4_K MUL_MAT
 // of n >= 2048 rows at t >= the minimum batch must take the GEMM (ragged t is padded to 128-token tiles, t > 2048
 // runs as 2048-token slices). In perf mode it is also the crossover probe against MMQ / kqf16 (flag unset).
-struct test_mul_mat_q4k_gemm : public test_case {
+struct test_mul_mat_q4k_gemm : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n, k, t;
 
     std::string vars() override { return "q4k_gemm," + VARS_TO_STR3(n, k, t); }
@@ -1141,7 +1120,7 @@ struct test_mul_mat_q4k_gemm : public test_case {
 // A view of a Q4_K weight that passes every other gate of the int8 Q4_K GEMM (rows 256..256+n of an (n+256)-row weight,
 // 2048+ rows, 16-B aligned) must not take it: it keeps master's GB10 route, MMQ (views never take kqf16), with the
 // GEMM on or off, against the CPU reference.
-struct test_mul_mat_q4k_view : public test_case {
+struct test_mul_mat_q4k_view : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n, k, t;
 
     std::string vars() override { return "q4k_view," + VARS_TO_STR3(n, k, t); }
@@ -1173,7 +1152,7 @@ struct test_mul_mat_q4k_view : public test_case {
 
 // int8 Q4_K FFN arm: Q4_K gate/up -> swiglu -> ffn_down (Q4_K: int8 X image, Q6_K: f16 rows for kqf16) against the
 // CPU reference. gate_out marks gate as a graph output, which forces the plain GEMMs (and the swiglu arm for Q4_K).
-struct test_mul_mat_q4k_ffn : public test_case {
+struct test_mul_mat_q4k_ffn : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n_embd, n_ff, t;
     const ggml_type down_type;
     const bool gate_out;
@@ -1254,7 +1233,7 @@ struct test_mul_mat_q4k_ffn : public test_case {
 // both copies, + a bias ADD), k = row length. type_x is the type of the ADD's first operand, inplace makes the ADD (and the norm) in place, and fused is
 // how many times the Metal fusion must fire (copy 1 only, or 0 where the chain must not fuse; mm_add rows > 16 are
 // checked in metal_fusion_runs).
-struct test_fuse_exact : public test_case {
+struct test_fuse_exact : public fork_test_case<TEST_GROUP_GEMM> {
     const std::string mode;
     const ggml_type type_a;
     const int64_t k, n, rows;
@@ -1345,7 +1324,7 @@ struct test_fuse_exact : public test_case {
     }
 };
 
-struct test_mul_mat_q4k_ffn_exact : public test_case {
+struct test_mul_mat_q4k_ffn_exact : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n_embd, n_ff, t;
     const ggml_type down_type;
 
@@ -1400,7 +1379,7 @@ struct test_mul_mat_q4k_ffn_exact : public test_case {
 // slice plus a 1024 tail. post_compute_check then puts an Inf into a few rows of x, which
 // makes those rows of gate/up all NaN (Xd = inf, q = 0, 0 * inf), and requires the two
 // copies to agree there too (the swiglu quantizer maps an all-NaN 32-block to d = 0).
-struct test_mul_mat_q8_0_soa_ffn_exact : public test_case {
+struct test_mul_mat_q8_0_soa_ffn_exact : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n_embd;
     const int64_t n_ff;
     const int64_t t;
@@ -1505,7 +1484,7 @@ struct test_mul_mat_q8_0_soa_ffn_exact : public test_case {
 
 // GET_ROWS from a Q8_0 weight that a MUL_MAT earlier in the same graph repacked: the SoA
 // get_rows kernel must return the same rows as the CPU reads from the GGUF bytes.
-struct test_get_rows_q8_0_soa : public test_case {
+struct test_get_rows_q8_0_soa : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n;
     const int64_t k;
     const int64_t n_rows;
@@ -1574,7 +1553,7 @@ struct test_get_rows_q8_0_soa : public test_case {
 // Host byte paths on a repacked Q8_0 weight: after a MUL_MAT repacked it, get_tensor (full,
 // partial, through a row view, 2-D) must return the original GGUF bytes, and partial and
 // full set_tensor must leave a tensor that reads back as what was written.
-struct test_q8_0_soa_tensor_io : public test_case {
+struct test_q8_0_soa_tensor_io : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n;
     const int64_t k;
 
@@ -1726,7 +1705,7 @@ static bool soa_test_verify_vs_cpu(ggml_backend_t backend, ggml_cgraph * gf, ggm
 // recomputes until the backend captures and replays the NEW layout, and every verified
 // compute is compared against a CPU reference built from the bytes written last, so a
 // stale replay of the pre-rewrite graph fails. Requires CUDA graphs to be enabled.
-struct test_q8_0_soa_graph_replay : public test_case {
+struct test_q8_0_soa_graph_replay : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n; // weight rows (output features); > 5 so the partial write misses some
     const int64_t k; // reduction dim; multiple of 256
 
@@ -1852,7 +1831,7 @@ struct test_q8_0_soa_graph_replay : public test_case {
 // USAGE_WEIGHTS right before the capturing call, so ensure() meets an eligible,
 // unmarked weight exactly while capturing and refuses. Requires CUDA graphs enabled;
 // with graphs disabled the 'refuse' path cannot run and the case fails loudly.
-struct test_q8_0_soa_capture_refusal : public test_case {
+struct test_q8_0_soa_capture_refusal : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n;
     const int64_t k;
     int w_inits = 0;
@@ -1944,7 +1923,7 @@ struct test_q8_0_soa_capture_refusal : public test_case {
     }
 };
 
-struct test_mul_mat_shared_input : public test_case {
+struct test_mul_mat_shared_input : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n; // output columns per weight
     const int64_t k; // reduction dim
     const int64_t t; // input rows (src1 rows)
@@ -2020,7 +1999,7 @@ struct test_mul_mat_shared_input : public test_case {
 // identical to a fresh quantization of the same input bytes.
 
 // shared input across consumers with different quantized weight types (decode shapes: t = 1)
-struct test_mul_mat_mmvq_shared_input : public test_case {
+struct test_mul_mat_mmvq_shared_input : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n; // output columns per weight
     const int64_t k; // reduction dim
 
@@ -2083,7 +2062,7 @@ struct test_mul_mat_mmvq_shared_input : public test_case {
 // (first consumer of xc, own quantization). Both backends compute
 // 0*y_pub + (y_hit - y_fresh), which is exactly 0 iff the shared bytes equal
 // a fresh quantization (CPU: identical f32 matmuls; CUDA: identical q8_1).
-struct test_mul_mat_mmvq_shared_exact : public test_case {
+struct test_mul_mat_mmvq_shared_exact : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n;
     const int64_t k;
 
@@ -2171,7 +2150,7 @@ struct test_mul_mat_mmvq_shared_exact : public test_case {
 // n_tokens above the direct MMVQ-with-ids limit for the type and at most
 // MMVQ_MAX_BATCH_SIZE (Q3_K on Turing+: 6..8), so it only reaches the fallback
 // in FORCE_CUBLAS builds; default builds run the same graph through MMQ.
-struct test_mul_mat_id_mmvq_shared_fallback : public test_case {
+struct test_mul_mat_id_mmvq_shared_fallback : public fork_test_case<TEST_GROUP_GEMM> {
     const ggml_type type_a;
     const int n_mats;
     const int n_used;
@@ -2244,7 +2223,7 @@ struct test_mul_mat_id_mmvq_shared_fallback : public test_case {
 // MMVQ shared quantization, in-graph write into the input's byte range between
 // two consumers (decode twin of test_mul_mat_shared_input_inplace): a CPY into
 // a strided VIEW of x between the two matvecs must invalidate the shared q8_1.
-struct test_mul_mat_mmvq_shared_inplace : public test_case {
+struct test_mul_mat_mmvq_shared_inplace : public fork_test_case<TEST_GROUP_GEMM> {
     const ggml_type type_w;
     const int64_t n;
     const int64_t k;
@@ -2305,7 +2284,7 @@ struct test_mul_mat_mmvq_shared_inplace : public test_case {
 // test_mul_mat_shared_input_replay): graph_replay_reps re-randomizes x between
 // evaluations, so an entry that survives an evaluation boundary produces stale
 // outputs.
-struct test_mul_mat_mmvq_shared_replay : public test_case {
+struct test_mul_mat_mmvq_shared_replay : public fork_test_case<TEST_GROUP_GEMM> {
     const ggml_type type_w;
     const int64_t n;
     const int64_t k;
@@ -2358,7 +2337,7 @@ struct test_mul_mat_mmvq_shared_replay : public test_case {
 // overwritten in place between the two matvecs, which must not reuse the
 // stale activation. Geometry matches ggml_cuda_try_mul_mat_vec_q_pair:
 // f32 contiguous src1 with 5 rows, Q4_K weights in a USAGE_WEIGHTS buffer.
-struct test_mul_mat_vec_pair : public test_case {
+struct test_mul_mat_vec_pair : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t k;  // reduction dim
     const int64_t n;  // weight rows (odd: matvec row tail)
     const int mode;   // 0: plain adjacent pair, 1: src1 overwritten in place between the matvecs

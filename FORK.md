@@ -4,7 +4,7 @@ This file lists every way this tree differs from upstream llama.cpp. Each file t
 upstream, or is an upstream file missing here belongs to exactly one entry below. `scripts/check-fork-manifest.sh`
 enforces that in CI: a file no entry claims, a pattern that matches nothing, or a file claimed twice fails the check.
 
-Upstream base: `3fc1b07417af7ef36af58138baeab6118d0e4ac1`
+Upstream base: `ef5421c58de4dc8a16d43b920701f5e83589621c`
 
 The base is the upstream commit of the last sync. The check verifies it instead of trusting it (see the head of
 `scripts/check_fork_manifest.py`). `scripts/upstream-sync.sh start` updates the line when it merges upstream;
@@ -908,9 +908,9 @@ CODEOWNERS
 - Class: INFRA
 
 `tests/fork/` holds what this tree adds to upstream's test files: the `.cmake` files register the tests of the entries
-above, and the `backend-ops-*.inc` files hold their `test-backend-ops` cases and the route counters they check.
-`tests/CMakeLists.txt` and `tests/test-backend-ops.cpp` include them, and keep only the edits that have to sit inside
-upstream's code. The root `CMakeLists.txt` adds the `ACI_TOKS` option, a default install
+above, and the `backend-ops-*` files hold their `test-backend-ops` cases (`-eval-<group>`, `-perf-<group>`), the test
+structs, and the route counters they check. `tests/CMakeLists.txt` and the group files of `tests/test-backend-ops/`
+include them, and keep only the edits that have to sit inside upstream's code. The root `CMakeLists.txt` adds the `ACI_TOKS` option, a default install
 rpath for shared-library builds, and a fix for configuring the `llama` app without the tools.
 `.gitattributes` keeps the pre-tokenizer references byte-exact on checkout. `.gitignore` has three entries with
 nothing to ignore (`/.continuation.md`, `local-sdk/`, `/actual-cpp-*.tar.gz/`).
@@ -921,7 +921,7 @@ CMakeLists.txt
 .gitignore
 tests/.gitignore
 tests/CMakeLists.txt
-tests/test-backend-ops.cpp
+tests/test-backend-ops/*
 tests/fork/
 ```
 

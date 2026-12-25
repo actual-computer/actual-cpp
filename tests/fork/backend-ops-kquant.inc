@@ -6,7 +6,7 @@
 // On GB10 with the fused kernel on (n >= kqf16_gb10_min_ne11), the view stays on MMQ (q8_1 activations, not exact): the difference
 // is only bounded there, and post_compute_check compares every fused output bit for bit with GET_ROWS of the weight
 // on the same backend rounded to half (the dequantize_q4_K/q6_K device functions of ggml_get_to_fp16_cuda).
-struct test_mul_mat_kq_exact : public test_case {
+struct test_mul_mat_kq_exact : public fork_test_case<TEST_GROUP_GEMM> {
     const ggml_type type_a;
     const int64_t m;
     const int64_t n;
@@ -142,7 +142,7 @@ struct test_mul_mat_kq_exact : public test_case {
 // non-contiguous activations) must stay on MMQ, never dequantize + cuBLAS; on sm_120 only the fused kernel's
 // counter is checked (taken, or not taken when declined). Checked with the route counters (cuda_kq_route),
 // compared with the CPU like any MUL_MAT.
-struct test_mul_mat_kq_route : public test_case {
+struct test_mul_mat_kq_route : public fork_test_case<TEST_GROUP_GEMM> {
     const ggml_type type_a;
     const int64_t m;
     const int64_t n;
@@ -203,7 +203,7 @@ struct test_mul_mat_kq_route : public test_case {
 // value stays finite in half, so the case also holds where kernel_mul_mm stages b as half (devices without the
 // tensor API). post_compute_check adds rows of |x| >= 2^40 on Metal, compared bit for bit between the two paths.
 // Other backends have no such guarantee between their weight paths and are not checked by this case.
-struct test_mul_mat_kq_paths : public test_case {
+struct test_mul_mat_kq_paths : public fork_test_case<TEST_GROUP_GEMM> {
     const ggml_type type_a;
     const int64_t m;
     const int64_t n;

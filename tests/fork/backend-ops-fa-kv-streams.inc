@@ -1,6 +1,6 @@
 // GGML_OP_FLASH_ATTN_EXT with ggml_flash_attn_ext_set_kv_streams: K and V are views over the first ns streams of a
 // cache of n_streams sequences, and sequence i attends over stream streams[i], which can lie outside of the views
-struct test_flash_attn_ext_kv_streams : public test_case {
+struct test_flash_attn_ext_kv_streams : public fork_test_case<TEST_GROUP_ATTENTION> {
     const int64_t hs;  // head size
     const int64_t nh;  // num KV heads
     const int64_t gqa; // Q heads per KV head
