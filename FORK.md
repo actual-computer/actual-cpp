@@ -4,7 +4,7 @@ This file lists every way this tree differs from upstream llama.cpp. Each file t
 upstream, or is an upstream file missing here belongs to exactly one entry below. `scripts/check-fork-manifest.sh`
 enforces that in CI: a file no entry claims, a pattern that matches nothing, or a file claimed twice fails the check.
 
-Upstream base: `ef5421c58de4dc8a16d43b920701f5e83589621c`
+Upstream base: `76559a2ae2a098a09386e04b0a36d6bce6d0f2d7`
 
 The base is the upstream commit of the last sync. The check verifies it instead of trusting it (see the head of
 `scripts/check_fork_manifest.py`). `scripts/upstream-sync.sh start` updates the line when it merges upstream;
@@ -359,6 +359,8 @@ tests/test-metal-cpy-async.cpp
 Route selection, self-tests, pipelines and counters of the Metal entries. `ggml-metal-device.m` also rejects the
 K/V stream index and the gated HC post op (see `kv-streams`), so both run on the CPU for Metal builds.
 `ggml-metal-device.cpp` includes one header twice.
+`CMakeLists.txt` writes a hash of each embedded kernel source into its assembly stub, so that sccache does not reuse an
+object with old kernels. That should be offered upstream.
 
 ```paths
 ggml/src/ggml-metal/CMakeLists.txt
@@ -965,6 +967,7 @@ tools/server/tests/unit/test_ctx_shift.py
 tools/server/tests/unit/test_ignore_eos.py
 tools/server/tests/unit/test_infill.py
 tools/server/tests/unit/test_kv_keep_only_active.py
+tools/server/tests/unit/test_kv_preempt.py
 tools/server/tests/unit/test_lora.py
 tools/server/tests/unit/test_metrics.py
 tools/server/tests/unit/test_proxy.py
@@ -972,6 +975,7 @@ tools/server/tests/unit/test_realtime.py
 tools/server/tests/unit/test_router.py
 tools/server/tests/unit/test_security.py
 tools/server/tests/unit/test_service.py
+tools/server/tests/unit/test_share_prompt.py
 tools/server/tests/unit/test_sleep.py
 tools/server/tests/unit/test_slot_save.py
 tools/server/tests/unit/test_speculative.py

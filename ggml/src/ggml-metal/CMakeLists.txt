@@ -142,6 +142,9 @@ if (GGML_METAL_EMBED_LIBRARY)
             COMMAND echo .incbin "\"${EMBED}\""                                  >> "${ASM}"
             COMMAND echo ".globl _ggml_metallib_${kind_sym}_end"                 >> "${ASM}"
             COMMAND echo "_ggml_metallib_${kind_sym}_end:"                       >> "${ASM}"
+            # a compiler cache (sccache) does not look into .incbin: the hash of the source makes a changed kernel a cache miss
+            COMMAND ${CMAKE_COMMAND} -E sha256sum "${EMBED}" > "${EMBED}.sha256"
+            COMMAND sed -e "s/^/# /" < "${EMBED}.sha256" >> "${ASM}"
             DEPENDS ${HEADERS_FOR_SRC} ../ggml-common.h ggml-metal-impl.h
                     kernels/${kind}.metal
             COMMENT "Generate embedded Metal library for ${kind}"
