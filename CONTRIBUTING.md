@@ -13,7 +13,7 @@ shapes how contributions work:
 - **CI does not run on pull requests from forks.** The build and test jobs here run for maintainers' pull requests only, so a
   pull request from a fork shows no build or test results. We build and test your change when we pick it up. Two
   labels are applied automatically, from the description and the commits: `needs-evidence` and `needs-dco` (see
-  below). Each is removed once an update to the pull request fixes it.
+  below). The check runs every hour, and removes a label once an update to the pull request fixes it.
 - **Issues are off; Discussions are on.** Use Discussions for questions and proposals. Report security problems
   privately (see [SECURITY.md](SECURITY.md)).
 - **General llama.cpp work belongs upstream.** If a change is not specific to this fork, send it to
