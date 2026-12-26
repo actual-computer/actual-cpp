@@ -637,6 +637,10 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
     } else if (arch == LLM_ARCH_LFM3) {
         ms.add_kv(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN, std::vector<uint32_t>({0, 0, 1}));
         ms.add_kv(LLM_KV_ROPE_FREQ_BASE_SWA,               10000.0f);
+    } else if (arch == LLM_ARCH_QUARK) {
+        // three local layers, then a global one
+        ms.add_kv(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN, std::vector<uint32_t>({1, 1, 1, 0}));
+        ms.add_kv(LLM_KV_ROPE_FREQ_BASE_SWA,               10000.0f);
     } else {
         ms.add_kv(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN, uint32_t(2));
     }
@@ -2744,7 +2748,7 @@ static int test_scattered_seq(const std::string & arch_filter, const size_t seed
             }
             if (arch == LLM_ARCH_LFM2 || arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_INKLING2 || arch == LLM_ARCH_INKLING2_LOOP ||
                 arch == LLM_ARCH_KIMI_K31 || arch == LLM_ARCH_GLM5_NEXT || arch == LLM_ARCH_LFM3 ||
-                arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_DEEPSEEK41 || arch == LLM_ARCH_NEMOCHONK) {
+                arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_DEEPSEEK41 || arch == LLM_ARCH_NEMOCHONK || arch == LLM_ARCH_QUARK) {
                 // llama_memory_hybrid_iswa, llama_memory_hybrid_idx and the DSA cache split without join_scattered
                 // llama_kv_cache_dsv4 needs consecutive compressed streams in a ubatch, so it splits too
                 // its one-token single-sequence ubatches take the split-KV flash attention path on the CPU, which rounds differently
