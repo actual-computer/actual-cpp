@@ -196,6 +196,9 @@ struct llama_memory_i {
 
     virtual llama_memory_kv_occupancy get_kv_occupancy() const = 0;
 
+    // number of layers whose K/V are in the --kv-offload-dir file
+    virtual uint32_t n_layers_in_file() const { return 0; }
+
     //
     // state write/read
     //
