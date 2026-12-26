@@ -1907,7 +1907,7 @@ private:
                 try {
                     const auto dmd = common_get_device_memory_data(
                         params_dft.model.get_paths(), &mparams_dft, &cparams_dft,
-                        devs, hp_ngl, hp_skp, hp_nct, hp_nex, GGML_LOG_LEVEL_ERROR);
+                        devs, hp_ngl, hp_skp, hp_nct, hp_nex, nullptr, GGML_LOG_LEVEL_ERROR);
                     if (dmd.size() != devs.size() + 1) {
                         throw std::runtime_error("sidecar memory breakdown has an unexpected device count");
                     }
@@ -2007,7 +2007,7 @@ private:
             try {
                 const auto memory = common_get_device_memory_data(
                     candidate.model.get_paths(), &model_params, &context_params,
-                    devices, hp_ngl, hp_skp, hp_nct, hp_nex, GGML_LOG_LEVEL_ERROR);
+                    devices, hp_ngl, hp_skp, hp_nct, hp_nex, nullptr, GGML_LOG_LEVEL_ERROR);
                 if (memory.size() != devices.size() + 1) {
                     SRV_ERR("%s", "[fit] target host memory breakdown has an unexpected device count\n");
                     return false;
