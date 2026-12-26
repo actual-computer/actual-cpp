@@ -400,6 +400,7 @@ struct server_chat_params {
     bool media_allow_private_urls = false;
     bool force_pure_content = false;
     std::string json_schema;
+    bool prompt_hints = true;
     // Fork field, last so that the aggregate initialization in server-context.cpp stays upstream's: when false,
     // http(s) media URLs are rejected instead of downloaded (data: URLs remain accepted).
     bool allow_remote_media = true;
