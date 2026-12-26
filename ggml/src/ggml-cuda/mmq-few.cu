@@ -9,9 +9,9 @@
 #include "mma.cuh"
 #include "mmvq.cuh"
 #include "quantize.cuh"
+#include "quantize-unpack.cuh"
 #include "soa.cuh"
 #include "unary.cuh"
-#include "vecdotq.cuh"
 
 #include <atomic>
 #include <algorithm>
