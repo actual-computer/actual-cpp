@@ -53,6 +53,7 @@ static constexpr __host__ __device__ int mmq_few_unit_size(const ggml_type type)
         case GGML_TYPE_IQ3_S:  return mmq_few_unit_size_of<GGML_TYPE_IQ3_S>();
         case GGML_TYPE_IQ4_NL: return mmq_few_unit_size_of<GGML_TYPE_IQ4_NL>();
         case GGML_TYPE_IQ4_XS: return mmq_few_unit_size_of<GGML_TYPE_IQ4_XS>();
+        case GGML_TYPE_MXFP4:  return mmq_few_unit_size_of<GGML_TYPE_MXFP4>();
         default:               return 0;
     }
 }
@@ -92,7 +93,8 @@ static constexpr __host__ __device__ int mmq_few_sram_stride(const ggml_type typ
 // With Q6_K and Q8_0 two CUDA blocks with 32-row tiles would not fit into an SM.
 static constexpr __host__ __device__ bool mmq_few_tall_supported(const ggml_type type) {
     return type == GGML_TYPE_Q3_K || type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K ||
-           type == GGML_TYPE_IQ3_S || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_IQ4_XS;
+           type == GGML_TYPE_IQ3_S || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_IQ4_XS ||
+           type == GGML_TYPE_MXFP4;
 }
 
 // MUL_MAT_ID with fewer than 2 units of 256 values per warp: the warps split the rows, each warp has its own 16 rows.
@@ -421,7 +423,7 @@ static __device__ __forceinline__ void mmq_few_vec_dot_iq4_xs(const char * const
     mmq_few_add_scaled(sum, d, sum_d);
 }
 
-// Q8_0 and IQ4_NL have a block with its own scale per 32 values.
+// Q8_0, IQ4_NL and MXFP4 have a block with its own scale per 32 values.
 template <ggml_type type, int ncg>
 static __device__ __forceinline__ void mmq_few_vec_dot_q8_0_iq4_nl(const char * const (&x)[2], const mmq_few_y_frag (&yf)[ncg], float (&sum)[ncg][4]) {
     const int t = threadIdx.x % 4;
@@ -438,12 +440,22 @@ static __device__ __forceinline__ void mmq_few_vec_dot_q8_0_iq4_nl(const char * 
                 lo[r] = get_int_b2(bx->qs,      t);
                 hi[r] = get_int_b2(bx->qs + 16, t);
                 d[r]  = __half2float(bx->d);
-            } else {
+            } else if constexpr (type == GGML_TYPE_IQ4_NL) {
                 const block_iq4_nl * bx = (const block_iq4_nl *) x[r] + s;
                 const int2 v = get_int_from_table_16(get_int_b2(bx->qs, t), kvalues_iq4nl);
                 lo[r] = v.x;
                 hi[r] = v.y;
                 d[r]  = __half2float(bx->d);
+            } else {
+                const uint32_t * xw = (const uint32_t *) x[r];
+                const int byte_off  = s*int(sizeof(block_mxfp4)) + 1 + 4*t;
+                const int word      = byte_off / 4;
+                const int rem       = (s*int(sizeof(block_mxfp4)) + 1) % 4;
+                const uint32_t q4   = rem == 0 ? xw[word] : __funnelshift_r(xw[word], xw[word + 1], 8*rem);
+                const int2 v        = get_int_from_table_16(q4, kvalues_mxfp4);
+                lo[r] = v.x;
+                hi[r] = v.y;
+                d[r]  = ggml_cuda_e8m0_to_fp32(((const block_mxfp4 *) x[r] + s)->e) * 0.5f;
             }
         }
         mmq_few_mma_add<type>(lo, hi, d, yf, s, sum);
@@ -511,7 +523,7 @@ static __device__ __forceinline__ void mmq_few_vec_dot_iq3_s(const char * const 
 
 template <ggml_type type, int ncg>
 static __device__ __forceinline__ void mmq_few_vec_dot(const char * const (&x)[2], const mmq_few_y_frag (&yf)[ncg], float (&sum)[ncg][4]) {
-    if constexpr (type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_NL) {
+    if constexpr (type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_MXFP4) {
         mmq_few_vec_dot_q8_0_iq4_nl<type, ncg>(x, yf, sum);
     } else if constexpr (type == GGML_TYPE_Q3_K) {
         mmq_few_vec_dot_q3_K<ncg>(x, yf, sum);
@@ -1048,6 +1060,9 @@ void ggml_cuda_mul_mat_q_few(ggml_backend_cuda_context & ctx, const ggml_tensor 
         case GGML_TYPE_IQ4_XS:
             launch_mul_mat_q_few_switch_ncg<GGML_TYPE_IQ4_XS>(src0, src1, dst, src1_q, pairs.get(), npairs_max, ncg, soa, stream, fusion);
             break;
+        case GGML_TYPE_MXFP4:
+            launch_mul_mat_q_few_switch_ncg<GGML_TYPE_MXFP4>(src0, src1, dst, src1_q, pairs.get(), npairs_max, ncg, soa, stream, fusion);
+            break;
         default:
             GGML_ABORT("unsupported type for few-row MMQ");
     }
@@ -1152,7 +1167,7 @@ bool ggml_cuda_mmq_few_supported(const ggml_tensor * src0, const ggml_tensor * s
         return false;
     }
     // unaligned data needs the alignment of the decoder loads
-    const int x_alignment = mmq_few_unaligned(src0->type, nunits_stage) ? (ggml_type_size(src0->type) % 4 == 0 ? 4 : 2) : 16;
+    const int x_alignment = mmq_few_unaligned(src0->type, nunits_stage) ? (mmq_few_unit_size(src0->type) % 4 == 0 ? 4 : 2) : 16;
     return ggml_cuda_is_aligned(src0, x_alignment) && ggml_cuda_is_aligned(src1, 16);
 }
 
@@ -1197,6 +1212,8 @@ static constexpr mmq_few_route mmq_few_routes_upstream[] = {
     {GGML_TYPE_Q8_0,   MMQ_FEW_K_MIN, MMQ_FEW_K_ANY, 1, 5, 24},
     {GGML_TYPE_IQ3_S,  MMQ_FEW_K_MIN, MMQ_FEW_K_ANY, 1, 5, 24},
     {GGML_TYPE_IQ4_XS, MMQ_FEW_K_MIN, MMQ_FEW_K_ANY, 1, 6, 24},
+    // 2 column groups: on Blackwell upstream leaves 17 to 24 columns to the W4A4 MMQ when 4-bit src1 is requested
+    {GGML_TYPE_MXFP4,  MMQ_FEW_K_MIN, MMQ_FEW_K_ANY, 1, 3, 16},
 };
 
 template <size_t n_routes>
@@ -1251,7 +1268,7 @@ bool ggml_cuda_should_use_mmq_few_id(const ggml_tensor * src0, const ggml_tensor
         case MMQ_FEW_MODE_UPSTREAM:
         case MMQ_FEW_MODE_ROUTES:
             if (cc == GGML_CUDA_CC_GB10) {
-                min_tokens = src0->type == GGML_TYPE_IQ4_XS || src0->type == GGML_TYPE_IQ4_NL ? 8 : 2;
+                min_tokens = src0->type == GGML_TYPE_IQ4_XS || src0->type == GGML_TYPE_IQ4_NL || src0->type == GGML_TYPE_MXFP4 ? 8 : 2;
             } else {
                 min_tokens = get_mmvq_mmid_max_batch(src0->type, cc) + 1;
             }

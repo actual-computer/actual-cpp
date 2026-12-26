@@ -144,7 +144,7 @@ struct test_mul_mat_shared_input_replay : public fork_test_case<TEST_GROUP_GEMM>
 // (2 units per stage, 1 for Q6_K, three or four column groups and the 32-row tiles of two column groups on tall matrices).
 static bool cuda_mmq_few_shape_supported(ggml_backend_t backend, ggml_type type, int64_t m, int64_t n, int64_t k) {
     const bool tall_type = type == GGML_TYPE_Q3_K || type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K ||
-        type == GGML_TYPE_IQ3_S || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_IQ4_XS;
+        type == GGML_TYPE_IQ3_S || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_IQ4_XS || type == GGML_TYPE_MXFP4;
     if (!tall_type && type != GGML_TYPE_Q6_K && type != GGML_TYPE_Q8_0) {
         return false;
     }
@@ -181,6 +181,15 @@ struct test_mul_mat_few : public fork_test_case<TEST_GROUP_GEMM> {
 
     double max_nmse_err() override {
         return 5e-4;
+    }
+
+    // where the kernel does not run, Blackwell's MMQ quantizes src1 of MXFP4 to 4 bits (the tolerance of test_mul_mat);
+    // the kernel itself reads 8-bit src1 and keeps the strict one
+    double max_nmse_err(ggml_backend_t backend) override {
+        if (type_a == GGML_TYPE_MXFP4 && expected == 0 && backend_has_feature(backend, "BLACKWELL_NATIVE_FP4")) {
+            return 2e-2;
+        }
+        return max_nmse_err();
     }
 
     uint64_t op_flops(ggml_tensor * t) override {
@@ -326,7 +335,8 @@ struct test_mul_mat_few_routes : public fork_test_case<TEST_GROUP_GEMM> {
         enum { OFF = 0, ROUTES = 1, ALL = 2, UPSTREAM = 3 };
         static const int gb10 = 1210;
         static const ggml_type kernel_types[] = { GGML_TYPE_Q8_0, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K,
-                                                  GGML_TYPE_Q6_K, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS };
+                                                  GGML_TYPE_Q6_K, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS,
+                                                  GGML_TYPE_MXFP4 };
         bool ok = true;
         const auto expect = [&](int mode, int cc, ggml_type type, int64_t k, int64_t m, int64_t n, int64_t want) {
             const int64_t got = cuda_mmq_few_route_table(backend, mode, cc, type, k, m, n);
@@ -363,7 +373,7 @@ struct test_mul_mat_few_routes : public fork_test_case<TEST_GROUP_GEMM> {
         for (const cell & c : gb10_cells) {
             expect(ROUTES, gb10, c.type, c.k, c.m, c.n, c.want);
         }
-        for (ggml_type type : { GGML_TYPE_Q3_K, GGML_TYPE_Q5_K, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS }) {
+        for (ggml_type type : { GGML_TYPE_Q3_K, GGML_TYPE_Q5_K, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS, GGML_TYPE_MXFP4 }) {
             for (int64_t n = 1; n <= 33; ++n) {
                 expect(ROUTES, gb10, type, 5120, 5120, n, 0);
             }
@@ -383,15 +393,16 @@ struct test_mul_mat_few_routes : public fork_test_case<TEST_GROUP_GEMM> {
         }
 
         // upstream's ranges, the same on every compute capability
-        struct range { ggml_type type; int64_t n_min; };
+        struct range { ggml_type type; int64_t n_min, n_max; };
         static const range upstream_ranges[] = {
-            { GGML_TYPE_Q3_K, 3 }, { GGML_TYPE_Q5_K, 3 }, { GGML_TYPE_Q4_K, 4 }, { GGML_TYPE_IQ4_NL, 4 },
-            { GGML_TYPE_Q6_K, 4 }, { GGML_TYPE_Q8_0, 5 }, { GGML_TYPE_IQ3_S, 5 }, { GGML_TYPE_IQ4_XS, 6 },
+            { GGML_TYPE_Q3_K, 3, 24 }, { GGML_TYPE_Q5_K, 3, 24 }, { GGML_TYPE_Q4_K,  4, 24 }, { GGML_TYPE_IQ4_NL, 4, 24 },
+            { GGML_TYPE_Q6_K, 4, 24 }, { GGML_TYPE_Q8_0, 5, 24 }, { GGML_TYPE_IQ3_S, 5, 24 }, { GGML_TYPE_IQ4_XS, 6, 24 },
+            { GGML_TYPE_MXFP4, 3, 16 },
         };
         for (int cc : { 800, 890, 1200, gb10 }) {
             for (const range & r : upstream_ranges) {
                 for (int64_t n = 1; n <= 33; ++n) {
-                    const int64_t want = n >= r.n_min && n <= 24;
+                    const int64_t want = n >= r.n_min && n <= r.n_max;
                     expect(UPSTREAM, cc, r.type, 5120, 5120, n, want);
                     expect(UPSTREAM, cc, r.type, 17408, 1, n, want);
                     expect(UPSTREAM, cc, r.type, 1792, 5120, n, 0);

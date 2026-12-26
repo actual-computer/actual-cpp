@@ -51,7 +51,7 @@
     // CUDA few-row MMQ: 1 to 4 column groups, 32-row tiles (6170 rows), K = 18 units (uneven over the warps) and 9 units
     // (one unit per ring stage, which the 2-unit stages decline)
     for (ggml_type type_a : {GGML_TYPE_Q8_0, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K,
-                             GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS}) {
+                             GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS, GGML_TYPE_MXFP4}) {
         for (int64_t k : {4608, 2304}) {
             test_cases.emplace_back(new test_mul_mat_few(type_a, 1000,  8, k));
             test_cases.emplace_back(new test_mul_mat_few(type_a, 6170, 13, k));
@@ -62,7 +62,7 @@
     // model-sized rows, weights in a weights buffer (Q8_0: the SoA reader where the layout is on) and src1 of +1 / -1,
     // compared with the kernel-off path to fp32 rounding; every column count class and the partial groups
     for (ggml_type type_a : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_Q6_K, GGML_TYPE_Q5_K, GGML_TYPE_Q3_K, GGML_TYPE_IQ4_XS,
-                             GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL}) {
+                             GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL, GGML_TYPE_MXFP4}) {
         for (int64_t n : {2, 5, 8, 9, 13, 16, 17, 21, 24, 25, 29, 32}) {
             test_cases.emplace_back(new test_mul_mat_few(type_a, 1000, n, 5120, true, true));
         }
