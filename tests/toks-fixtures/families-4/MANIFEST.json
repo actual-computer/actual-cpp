@@ -163,7 +163,7 @@
    "name": "chatglm-bpe",
    "pre": "chatglm-bpe",
    "gguf": "ggml-vocab-chatglm-bpe.gguf",
-   "gguf_sha256": "6d41c6e68c81248f565880699ba1cba21358efa536f3f44b09ba8936b63da9ec",
+   "gguf_sha256": "802801c21e148668f1524e469940556133ee19c827addff3fec53d225e431f00",
    "gguf_in_tree": false,
    "hf_repo": "THUDM/glm-4-9b-hf",
    "hf_revision": "b44e98fcc8df0faba03a48b405356af6b91821e7",
