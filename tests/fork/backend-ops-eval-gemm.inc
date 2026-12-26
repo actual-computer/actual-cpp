@@ -47,6 +47,9 @@
     test_cases.emplace_back(new test_mul_mat_mmvq_shared_inplace(GGML_TYPE_Q8_0, 1024, 5120));
     test_cases.emplace_back(new test_mul_mat_mmvq_shared_replay(GGML_TYPE_Q4_K, 1024, 5120));
     test_cases.emplace_back(new test_mul_mat_mmvq_shared_replay(GGML_TYPE_Q8_0, 1024, 5120));
+    for (int64_t t : {1, 4}) {
+        test_cases.emplace_back(new test_mul_mat_group_soa(256, 1024, t));
+    }
 
     // CUDA few-row MMQ: 1 to 4 column groups, 32-row tiles (6170 rows), K = 18 units (uneven over the warps) and 9 units
     // (one unit per ring stage, which the 2-unit stages decline)

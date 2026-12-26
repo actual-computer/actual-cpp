@@ -677,6 +677,75 @@ static double soa_test_max_abs_diff(const float * a, const float * b, size_t n) 
     return max_abs;
 }
 
+// Mat-vecs that share one input and that a backend may run as one group (upstream's MMVQ groups), on Q8_0 weights that an
+// earlier batch in the same graph has repacked to the SoA layout. The group kernel reads the GGUF layout only, so where
+// the layout is on these must keep the single mat-vec: a group would read the repacked bytes as GGUF blocks.
+struct test_mul_mat_group_soa : public fork_test_case<TEST_GROUP_GEMM> {
+    const int64_t n;
+    const int64_t k;
+    const int64_t t; // columns of the shared input, 1 to 4 for a group
+
+    std::string vars() override { return "group_soa," + VARS_TO_STR3(n, k, t); }
+
+    double max_nmse_err() override { return 5e-4; }
+
+    uint64_t op_flops(ggml_tensor * tensor) override {
+        GGML_UNUSED(tensor);
+        return 2 * n * k * (2*64 + 5*t);
+    }
+
+    test_mul_mat_group_soa(int64_t n, int64_t k, int64_t t) : n(n), k(k), t(t) {}
+
+    bool use_weight_context() override { return true; }
+
+    std::vector<std::string> soa_paths(ggml_backend_t backend) override {
+        GGML_UNUSED(backend);
+        return { "repack", "mmvq" };
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        GGML_UNUSED(ctx);
+        GGML_ABORT("needs the weight context");
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx, ggml_context * ctx_weights) override {
+        ggml_tensor * batch = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, 64);
+        ggml_set_name(batch, "batch");
+        ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, t);
+        ggml_set_name(x, "x");
+        ggml_tensor * w[5];
+        for (int i = 0; i < 5; ++i) {
+            w[i] = ggml_new_tensor_2d(ctx_weights, GGML_TYPE_Q8_0, k, n);
+            ggml_format_name(w[i], "w%d", i);
+        }
+        // the batches repack w0 and w1, the others are first read by a mat-vec; then five consecutive mat-vecs on x. Five,
+        // because a mat-vec stays out of a group when one of the two nodes after it is an ADD that reads it.
+        ggml_tensor * nodes[7] = { ggml_mul_mat(ctx, w[0], batch), ggml_mul_mat(ctx, w[1], batch) };
+        for (int i = 0; i < 5; ++i) {
+            nodes[2 + i] = ggml_mul_mat(ctx, w[i], x);
+        }
+        if (gf != nullptr) {
+            for (ggml_tensor * node : nodes) {
+                ggml_build_forward_expand(gf, node);
+            }
+        }
+        ggml_tensor * out = nodes[2];
+        for (int i = 1; i < 5; ++i) {
+            out = ggml_add(ctx, out, nodes[2 + i]);
+        }
+        ggml_set_name(out, "out");
+        return out;
+    }
+
+    bool run_whole_graph() override { return true; }
+    int graph_replay_reps() override { return 2; }
+
+    std::string op_desc(ggml_tensor * tensor) override {
+        GGML_UNUSED(tensor);
+        return ggml_op_name(GGML_OP_MUL_MAT);
+    }
+};
+
 // SoA readers (MMVQ for t <= 8, MMQ otherwise) against the GGUF readers, bit for bit: the
 // same product through w_plain (repacked) and through a row view of a byte-identical
 // GGUF base (views are never repacked), subtracted. With `few` the GGUF weight is a plain compute-buffer tensor (never
