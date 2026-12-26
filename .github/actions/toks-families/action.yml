@@ -1,7 +1,7 @@
 name: toks families
 description: >-
-  Judge the toks families whose vocab GGUFs are not in the tree (tests/toks-fixtures/families-4,
-  families-special-tokens, families-5 and families-6). The vocabs are
+  Judge the toks families whose vocab GGUFs are not in the tree (tests/toks-fixtures/families-7,
+  families-special-tokens, families-8 and families-6). The vocabs are
   rebuilt from the pinned Hugging Face revisions with the tree's converter, checked byte for byte against the
   committed sha256s and cached, so Hugging Face is contacted only when the pins, the generator or the converter
   change. Then the tokenizer tests run with ACI_TOKS_VOCAB_DIR set, and none of them may be skipped.
@@ -25,15 +25,15 @@ runs:
       if: steps.vocabs.outputs.cache-hit != 'true'
       shell: bash
       run: >-
-        tests/toks-fixtures/tools/make_vocabs.sh tests/toks-fixtures/families-4
-        tests/toks-fixtures/families-special-tokens tests/toks-fixtures/families-5 tests/toks-fixtures/families-6
+        tests/toks-fixtures/tools/make_vocabs.sh tests/toks-fixtures/families-7
+        tests/toks-fixtures/families-special-tokens tests/toks-fixtures/families-8 tests/toks-fixtures/families-6
         toks-vocabs
 
     - name: The vocabs are the pinned bytes
       shell: bash
       run: |
         cd toks-vocabs
-        for challenge in families-4 families-special-tokens families-5 families-6; do
+        for challenge in families-7 families-special-tokens families-8 families-6; do
           sha256sum -c "$GITHUB_WORKSPACE/tests/toks-fixtures/$challenge/VOCAB_SHA256SUMS"
         done
 
