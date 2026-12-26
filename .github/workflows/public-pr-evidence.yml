@@ -1,66 +1,63 @@
 name: PR evidence
 
-# Labels pull requests whose description leaves the evidence sections of the template empty. It reads only the
-# event payload and never checks out or runs pull request code, which is what makes pull_request_target safe here.
+# Labels open pull requests whose description leaves the evidence sections of the template empty, or whose commits
+# lack a DCO sign-off. It runs on a schedule because GitHub blocks pull_request_target on public repositories by
+# default, and a pull_request run from a fork cannot set labels. It reads pull requests through the API only and
+# never checks out or runs their code.
 
 on:
-  pull_request_target:
-    types: [opened, edited, synchronize, reopened]
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
 
 permissions:
+  contents: read
   pull-requests: write
   issues: write
 
 concurrency:
-  group: pr-evidence-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: pr-evidence
 
 jobs:
   evidence:
-    # Release PRs come from the maintainers' export, not from contributors.
-    if: >-
-      github.repository == 'actual-computer/actual-cpp' &&
-      !(github.event.pull_request.head.repo.full_name == github.repository &&
-        startsWith(github.event.pull_request.head.ref, 'release/'))
+    if: github.repository == 'actual-computer/actual-cpp'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
-            const body = context.payload.pull_request.body || "";
             const required = ["## What changed", "## Hardware and OS", "## Commands", "## Correctness", "## Performance"];
-            const missing = required.filter((h) => {
+            const signoff = /^Signed-off-by: [^\r\n<>]+ <[^\r\n<>@\s]+@[^\r\n<>@\s]+>$/m;
+            const { owner, repo } = context.repo;
+
+            // the maintainers' exports and upstream syncs, not contributions
+            const isOurs = (pr) => pr.head.repo?.full_name === `${owner}/${repo}` && /^(release\/|upstream-sync)/.test(pr.head.ref);
+
+            const isMissing = (body, h) => {
               const at = body.indexOf(h);
               if (at < 0) return true;
               const rest = body.slice(at + h.length);
               const next = rest.search(/\n## /);
               const section = (next < 0 ? rest : rest.slice(0, next)).replace(/<!--[\s\S]*?-->/g, "").trim();
               return section.length < 20;
-            });
-            const label = "needs-evidence";
-            const { owner, repo } = context.repo;
-            const issue_number = context.payload.pull_request.number;
-            const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: issue_number });
-            const unsigned = commits.filter((c) => !/^Signed-off-by: [^\r\n<>]+ <[^\r\n<>@\s]+@[^\r\n<>@\s]+>$/m.test(c.commit.message));
-            const labels = (context.payload.pull_request.labels || []).map((l) => l.name);
-            const unlabel = async (name) => {
-              try {
-                await github.rest.issues.removeLabel({ owner, repo, issue_number, name });
-              } catch (e) {
-                if (e.status !== 404) throw e;
+            };
+
+            const setLabel = async (pr, name, wanted) => {
+              const has = pr.labels.some((l) => l.name === name);
+              if (wanted && !has) {
+                await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: [name] });
+              } else if (!wanted && has) {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number: pr.number, name });
               }
             };
-            if (missing.length) {
-              if (!labels.includes(label)) {
-                await github.rest.issues.addLabels({ owner, repo, issue_number, labels: [label] });
-              }
-              core.notice(`missing or empty sections: ${missing.join(", ")}`);
-            } else if (labels.includes(label)) {
-              await unlabel(label);
-            }
-            const dco = "needs-dco";
-            if (unsigned.length && !labels.includes(dco)) {
-              await github.rest.issues.addLabels({ owner, repo, issue_number, labels: [dco] });
-            } else if (!unsigned.length && labels.includes(dco)) {
-              await unlabel(dco);
+
+            for (const pr of await github.paginate(github.rest.pulls.list, { owner, repo, state: "open", per_page: 100 })) {
+              if (isOurs(pr)) continue;
+              const missing = required.filter((h) => isMissing(pr.body || "", h));
+              const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: pr.number, per_page: 100 });
+              const unsigned = commits.filter((c) => !signoff.test(c.commit.message));
+              core.info(`#${pr.number}: ${missing.length} sections missing, ${unsigned.length} of ${commits.length} commits unsigned`);
+              await setLabel(pr, "needs-evidence", missing.length > 0);
+              await setLabel(pr, "needs-dco", unsigned.length > 0);
             }

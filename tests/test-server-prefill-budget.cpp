@@ -174,6 +174,17 @@ int main() {
         }
     }
 
+    // the sampled tokens and drafts of all slots fit in the batch
+    {
+        CHECK_EQ(server_spec_draft_batch_limit(64, 2048, 4), 64);
+        CHECK_EQ(server_spec_draft_batch_limit(64, 256, 4), 63);
+        CHECK_EQ(server_spec_draft_batch_limit(4, 4, 4), 0);
+        for (int32_t n_slots = 1; n_slots <= 64; ++n_slots) {
+            const int limit = std::max(0, server_spec_draft_batch_limit(64, 256, n_slots));
+            CHECK_EQ(n_slots * (1 + limit) <= 256, true);
+        }
+    }
+
     if (failures) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;

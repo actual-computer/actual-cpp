@@ -829,8 +829,13 @@ static void launch_mul_mat_q_few(const ggml_tensor * src0, const ggml_tensor * s
     GGML_ASSERT(nunits % nunits_stage == 0);
 
     const int warp_size     = ggml_cuda_info().devices[ggml_cuda_get_device()].warp_size;
-    const int nbytes_shared = MMQ_FEW_NWARPS*mmq_few_nstages(type)*nmt*MMQ_FEW_NROWS*mmq_few_sram_stride(type, nunits_stage);
-    CUDA_SET_SHARED_MEMORY_LIMIT((mul_mat_q_few<type, ncg, nmt, soa, has_ids, fused>), nbytes_shared);
+    const auto nbytes_shared_stage = [](const int n) {
+        return MMQ_FEW_NWARPS*mmq_few_nstages(type)*nmt*MMQ_FEW_NROWS*mmq_few_sram_stride(type, n);
+    };
+    const int nbytes_shared = nbytes_shared_stage(nunits_stage);
+    // the limit is set once per kernel, and the row length decides between the two stage sizes
+    CUDA_SET_SHARED_MEMORY_LIMIT((mul_mat_q_few<type, ncg, nmt, soa, has_ids, fused>),
+        std::max(nbytes_shared_stage(1), nbytes_shared_stage(mmq_few_nunits_stage(type, ncg, nmt))));
 
     const bool x_is_constant = mmq_few_is_constant(src0) && (!fusion || mmq_few_is_constant(fusion->gate));
 
