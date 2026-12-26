@@ -2152,6 +2152,24 @@ private:
                 }
                 params_base = fit_base;
             }
+        } else if (has_mmproj && params_base.moe_cache_fit && !is_resume) {
+            // --moe-cache-fit without --fit reads fit_params_target as its margin, so the mmproj has to be in it
+            // on resume params_base already holds the margin from the first load
+            const auto & mmproj_mem = mmproj_usage.backend_mem_usage;
+            if (mmproj_mem.empty()) {
+                SRV_ERR("%s", "[mtmd] failed to get memory usage of mmproj\n");
+            }
+            for (const auto & [dev, size] : mmproj_mem) {
+                for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+                    if (ggml_backend_dev_get(i) == dev) {
+                        if (i < params_base.fit_params_target.size()) {
+                            SRV_DBG("[mtmd] adding %.2f MiB to fit_params_target for device %s\n", size / (1024.0 * 1024.0), ggml_backend_dev_name(dev));
+                            params_base.fit_params_target[i] += size;
+                        }
+                        break;
+                    }
+                }
+            }
         }
 
         // the draft / MTP context is created with the target context as its ctx_other below (common_speculative_init_from_params)
