@@ -1,6 +1,7 @@
 #pragma once
 
 #include "llama-graph.h"
+#include "llama-memory-occupancy.h"
 #include "llama.h"
 
 #include <cstdint>
@@ -74,34 +75,6 @@ llama_memory_status llama_memory_status_combine(llama_memory_status s0, llama_me
 
 // helper function for checking if a memory status indicates a failure
 bool llama_memory_status_is_fail(llama_memory_status status);
-
-struct llama_memory_kv_occupancy {
-    uint64_t occupied_cells = 0;
-    uint64_t capacity_cells = 0;
-    bool     supported      = false;
-
-    static llama_memory_kv_occupancy supported_cells(uint64_t occupied, uint64_t capacity) {
-        if (occupied > capacity) {
-            return {};
-        }
-        return { occupied, capacity, true };
-    }
-
-    void add(const llama_memory_kv_occupancy & other) {
-        if (!supported || occupied_cells > capacity_cells || !other.supported ||
-            other.occupied_cells > other.capacity_cells ||
-            other.occupied_cells > std::numeric_limits<uint64_t>::max() - occupied_cells ||
-            other.capacity_cells > std::numeric_limits<uint64_t>::max() - capacity_cells) {
-            occupied_cells = 0;
-            capacity_cells = 0;
-            supported      = false;
-            return;
-        }
-
-        occupied_cells += other.occupied_cells;
-        capacity_cells += other.capacity_cells;
-    }
-};
 
 inline llama_memory_kv_occupancy llama_memory_kv_occupancy_combine(
     std::initializer_list<llama_memory_kv_occupancy> children) {
@@ -195,6 +168,9 @@ struct llama_memory_i {
     virtual std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const = 0;
 
     virtual llama_memory_kv_occupancy get_kv_occupancy() const = 0;
+
+    // number of layers whose K/V are in the --kv-offload-dir file
+    virtual uint32_t n_layers_in_file() const { return 0; }
 
     //
     // state write/read

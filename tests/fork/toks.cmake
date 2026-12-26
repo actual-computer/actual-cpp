@@ -351,9 +351,9 @@ if (TARGET toks)
     endmacro()
 
     toks_generated_challenge(families-3 cefc112b365d8d3f6a040c2f6f985db21341876cd981dd4fdeda329540d8daeb)
-    toks_generated_challenge(families-4 5c3581d7e1b4411791d3ed64aaa7beeb3d06841db7c7b35ad4f4e0ef8e2dc4c0)
+    toks_generated_challenge(families-7 fc4c4f3236e2654e472d2ba54eb7691850e48eff13975d4848773e57708c8e03)
     toks_generated_challenge(families-special-tokens f92f649617d73f1dd4dc2ed8532fb97c298b5ae51985a5d360b3f4fe50dd2348)
-    toks_generated_challenge(families-5 db64444fd585b6edc87dfc868ce2a331ecf6da4a6145232eb97212097b889d68)
+    toks_generated_challenge(families-8 db48ea4cb44bd4561d3e5e14c688591711e0a5f03024259dfc164b358d3d91f6)
     toks_generated_challenge(families-6 e46d653f60687db60e5c2a815029ea0cc5198efa1d061ef96db65b56b4399ced)
 
     # every pre-tokenizer in src/llama-toks.cpp's k_verified must be judged by one of the challenge tests above, so a

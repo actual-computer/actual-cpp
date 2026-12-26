@@ -4,7 +4,7 @@ This file lists every way this tree differs from upstream llama.cpp. Each file t
 upstream, or is an upstream file missing here belongs to exactly one entry below. `scripts/check-fork-manifest.sh`
 enforces that in CI: a file no entry claims, a pattern that matches nothing, or a file claimed twice fails the check.
 
-Upstream base: `76559a2ae2a098a09386e04b0a36d6bce6d0f2d7`
+Upstream base: `525dba5653262812d0a607e9ef1d81a9c74a2fee`
 
 The base is the upstream commit of the last sync. The check verifies it instead of trusting it (see the head of
 `scripts/check_fork_manifest.py`). `scripts/fork-sync.sh start` updates the line when it merges upstream;
@@ -466,6 +466,7 @@ src/llama-ext.h
 src/llama-context.cpp
 src/llama-context.h
 src/llama-memory.h
+src/llama-memory-occupancy.h
 src/llama-memory-hybrid.cpp
 src/llama-memory-hybrid.h
 src/llama-memory-hybrid-iswa.cpp

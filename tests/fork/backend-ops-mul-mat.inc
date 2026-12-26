@@ -144,7 +144,7 @@ struct test_mul_mat_shared_input_replay : public fork_test_case<TEST_GROUP_GEMM>
 // (2 units per stage, 1 for Q6_K, three or four column groups and the 32-row tiles of two column groups on tall matrices).
 static bool cuda_mmq_few_shape_supported(ggml_backend_t backend, ggml_type type, int64_t m, int64_t n, int64_t k) {
     const bool tall_type = type == GGML_TYPE_Q3_K || type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K ||
-        type == GGML_TYPE_IQ3_S || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_IQ4_XS;
+        type == GGML_TYPE_IQ3_S || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_IQ4_XS || type == GGML_TYPE_MXFP4;
     if (!tall_type && type != GGML_TYPE_Q6_K && type != GGML_TYPE_Q8_0) {
         return false;
     }
@@ -181,6 +181,15 @@ struct test_mul_mat_few : public fork_test_case<TEST_GROUP_GEMM> {
 
     double max_nmse_err() override {
         return 5e-4;
+    }
+
+    // where the kernel does not run, Blackwell's MMQ quantizes src1 of MXFP4 to 4 bits (the tolerance of test_mul_mat);
+    // the kernel itself reads 8-bit src1 and keeps the strict one
+    double max_nmse_err(ggml_backend_t backend) override {
+        if (type_a == GGML_TYPE_MXFP4 && expected == 0 && backend_has_feature(backend, "BLACKWELL_NATIVE_FP4")) {
+            return 2e-2;
+        }
+        return max_nmse_err();
     }
 
     uint64_t op_flops(ggml_tensor * t) override {
@@ -326,7 +335,8 @@ struct test_mul_mat_few_routes : public fork_test_case<TEST_GROUP_GEMM> {
         enum { OFF = 0, ROUTES = 1, ALL = 2, UPSTREAM = 3 };
         static const int gb10 = 1210;
         static const ggml_type kernel_types[] = { GGML_TYPE_Q8_0, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K,
-                                                  GGML_TYPE_Q6_K, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS };
+                                                  GGML_TYPE_Q6_K, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS,
+                                                  GGML_TYPE_MXFP4 };
         bool ok = true;
         const auto expect = [&](int mode, int cc, ggml_type type, int64_t k, int64_t m, int64_t n, int64_t want) {
             const int64_t got = cuda_mmq_few_route_table(backend, mode, cc, type, k, m, n);
@@ -363,7 +373,7 @@ struct test_mul_mat_few_routes : public fork_test_case<TEST_GROUP_GEMM> {
         for (const cell & c : gb10_cells) {
             expect(ROUTES, gb10, c.type, c.k, c.m, c.n, c.want);
         }
-        for (ggml_type type : { GGML_TYPE_Q3_K, GGML_TYPE_Q5_K, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS }) {
+        for (ggml_type type : { GGML_TYPE_Q3_K, GGML_TYPE_Q5_K, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS, GGML_TYPE_MXFP4 }) {
             for (int64_t n = 1; n <= 33; ++n) {
                 expect(ROUTES, gb10, type, 5120, 5120, n, 0);
             }
@@ -383,15 +393,16 @@ struct test_mul_mat_few_routes : public fork_test_case<TEST_GROUP_GEMM> {
         }
 
         // upstream's ranges, the same on every compute capability
-        struct range { ggml_type type; int64_t n_min; };
+        struct range { ggml_type type; int64_t n_min, n_max; };
         static const range upstream_ranges[] = {
-            { GGML_TYPE_Q3_K, 3 }, { GGML_TYPE_Q5_K, 3 }, { GGML_TYPE_Q4_K, 4 }, { GGML_TYPE_IQ4_NL, 4 },
-            { GGML_TYPE_Q6_K, 4 }, { GGML_TYPE_Q8_0, 5 }, { GGML_TYPE_IQ3_S, 5 }, { GGML_TYPE_IQ4_XS, 6 },
+            { GGML_TYPE_Q3_K, 3, 24 }, { GGML_TYPE_Q5_K, 3, 24 }, { GGML_TYPE_Q4_K,  4, 24 }, { GGML_TYPE_IQ4_NL, 4, 24 },
+            { GGML_TYPE_Q6_K, 4, 24 }, { GGML_TYPE_Q8_0, 5, 24 }, { GGML_TYPE_IQ3_S, 5, 24 }, { GGML_TYPE_IQ4_XS, 6, 24 },
+            { GGML_TYPE_MXFP4, 3, 16 },
         };
         for (int cc : { 800, 890, 1200, gb10 }) {
             for (const range & r : upstream_ranges) {
                 for (int64_t n = 1; n <= 33; ++n) {
-                    const int64_t want = n >= r.n_min && n <= 24;
+                    const int64_t want = n >= r.n_min && n <= r.n_max;
                     expect(UPSTREAM, cc, r.type, 5120, 5120, n, want);
                     expect(UPSTREAM, cc, r.type, 17408, 1, n, want);
                     expect(UPSTREAM, cc, r.type, 1792, 5120, n, 0);
@@ -665,6 +676,75 @@ static double soa_test_max_abs_diff(const float * a, const float * b, size_t n) 
     }
     return max_abs;
 }
+
+// Mat-vecs that share one input and that a backend may run as one group (upstream's MMVQ groups), on Q8_0 weights that an
+// earlier batch in the same graph has repacked to the SoA layout. The group kernel reads the GGUF layout only, so where
+// the layout is on these must keep the single mat-vec: a group would read the repacked bytes as GGUF blocks.
+struct test_mul_mat_group_soa : public fork_test_case<TEST_GROUP_GEMM> {
+    const int64_t n;
+    const int64_t k;
+    const int64_t t; // columns of the shared input, 1 to 4 for a group
+
+    std::string vars() override { return "group_soa," + VARS_TO_STR3(n, k, t); }
+
+    double max_nmse_err() override { return 5e-4; }
+
+    uint64_t op_flops(ggml_tensor * tensor) override {
+        GGML_UNUSED(tensor);
+        return 2 * n * k * (2*64 + 5*t);
+    }
+
+    test_mul_mat_group_soa(int64_t n, int64_t k, int64_t t) : n(n), k(k), t(t) {}
+
+    bool use_weight_context() override { return true; }
+
+    std::vector<std::string> soa_paths(ggml_backend_t backend) override {
+        GGML_UNUSED(backend);
+        return { "repack", "mmvq" };
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        GGML_UNUSED(ctx);
+        GGML_ABORT("needs the weight context");
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx, ggml_context * ctx_weights) override {
+        ggml_tensor * batch = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, 64);
+        ggml_set_name(batch, "batch");
+        ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, t);
+        ggml_set_name(x, "x");
+        ggml_tensor * w[5];
+        for (int i = 0; i < 5; ++i) {
+            w[i] = ggml_new_tensor_2d(ctx_weights, GGML_TYPE_Q8_0, k, n);
+            ggml_format_name(w[i], "w%d", i);
+        }
+        // the batches repack w0 and w1, the others are first read by a mat-vec; then five consecutive mat-vecs on x. Five,
+        // because a mat-vec stays out of a group when one of the two nodes after it is an ADD that reads it.
+        ggml_tensor * nodes[7] = { ggml_mul_mat(ctx, w[0], batch), ggml_mul_mat(ctx, w[1], batch) };
+        for (int i = 0; i < 5; ++i) {
+            nodes[2 + i] = ggml_mul_mat(ctx, w[i], x);
+        }
+        if (gf != nullptr) {
+            for (ggml_tensor * node : nodes) {
+                ggml_build_forward_expand(gf, node);
+            }
+        }
+        ggml_tensor * out = nodes[2];
+        for (int i = 1; i < 5; ++i) {
+            out = ggml_add(ctx, out, nodes[2 + i]);
+        }
+        ggml_set_name(out, "out");
+        return out;
+    }
+
+    bool run_whole_graph() override { return true; }
+    int graph_replay_reps() override { return 2; }
+
+    std::string op_desc(ggml_tensor * tensor) override {
+        GGML_UNUSED(tensor);
+        return ggml_op_name(GGML_OP_MUL_MAT);
+    }
+};
 
 // SoA readers (MMVQ for t <= 8, MMQ otherwise) against the GGUF readers, bit for bit: the
 // same product through w_plain (repacked) and through a row view of a byte-identical

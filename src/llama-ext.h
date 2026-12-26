@@ -4,7 +4,7 @@
 // breaking changes and C++ are allowed. everything here should be considered WIP
 // try as much as possible to not include this header in the rest of the codebase
 
-#include "llama-memory.h"
+#include "llama-memory-occupancy.h"
 #include "llama.h"
 #include "llama-arch.h"
 
@@ -39,6 +39,17 @@ LLAMA_API bool llama_arch_is_hybrid(llm_arch arch);
 // the arch publishes layer inputs (and the final one) for llama_set_embeddings_layer_inp()
 LLAMA_API bool llama_arch_extracts_layer_inp(llm_arch arch);
 LLAMA_API bool llama_arch_extracts_layer_inp_final(llm_arch arch);
+
+// TODO: remove this soon when mtmd moves into libllama
+// copy n_tokens rows from a contiguous F32 tensor [n_embd, n_rows], starting at offset
+// src must be ready to read and can be freed on return. Set positions separately
+// returns the first batch index, a llama_batch_ext_add() error code or -4 (allocation failed)
+LLAMA_API int32_t llama_batch_ext_add_embd_tensor(
+        llama_batch_ext * batch,
+        llama_seq_id seq_id,
+        const ggml_tensor * src,
+        int32_t offset,
+        int32_t n_tokens);
 
 // FIXME temporary function for better error messages
 LLAMA_API bool llama_arch_supports_save(llm_arch arch);
@@ -134,6 +145,9 @@ using llama_memory_breakdown = std::map<ggml_backend_buffer_type_t, llama_memory
 LLAMA_API int32_t llama_model_n_expert (const struct llama_model * model);
 LLAMA_API int32_t llama_model_n_devices(const struct llama_model * model);
 
+// Number of weight layers for device placement, including NextN and excluding extra KV slots.
+LLAMA_API uint32_t llama_model_n_layer_offload(const struct llama_model * model);
+
 // bytes of the host tensors that are read on demand from the mapped file (--lazy-mode), whatever the load mode
 LLAMA_API size_t llama_model_lazy_size(const struct llama_model * model);
 
@@ -215,6 +229,9 @@ LLAMA_API float * llama_get_embeddings_pool_span(struct llama_context * ctx, int
 
 // max spans accepted in one ubatch: 64 when pooling, 1024 for decision heads
 LLAMA_API uint32_t llama_n_spans_max(const struct llama_context * ctx);
+
+// max number of spans pooled in one batch
+#define LLAMA_MAX_POOL_SPANS 64
 
 // entries packed after a shared prefix in one sequence, contexts without memory only
 // 0 (default) is seen by all, scope k > 0 is hidden from other scopes in full attn layers

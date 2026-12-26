@@ -39,6 +39,13 @@
         test_cases.emplace_back(new test_flash_attn_ext_gqa_nopad(2048, nb, true,  2, true));
     }
 
+    // the same shape with an indexed bias, which is added per Q head: it keeps the padded tiles, whose extra columns wrap
+    // around, and does not scan the mask, so the masked chunks of a causal mask are walked
+    for (int64_t nb : { 1024, 1029 }) {
+        test_cases.emplace_back(new test_flash_attn_ext_bias_indexed(128, 2, 6, 2048, nb, 1, 17, false, true, GGML_TYPE_F16, 0.0f, false, true));
+        test_cases.emplace_back(new test_flash_attn_ext_bias_indexed( 64, 1, 6, 2048, nb, 2, 17));
+    }
+
     // MLA shape: the V cache is a sub-view of the K cache, with quantized KV
     test_cases.emplace_back(new test_flash_attn_ext(576, 512, 1, {20, 1},  113,   1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, true));
     test_cases.emplace_back(new test_flash_attn_ext(576, 512, 1, {20, 1}, 1024,   1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, true));

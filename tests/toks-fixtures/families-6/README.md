@@ -3,7 +3,7 @@
 The same frozen, checksummed contract as `tests/toks-fixtures/v1`, written by `tests/toks-fixtures/tools/toks_family.py`
 (a copy is in `tools/`, with the `specs.json` that reproduces this directory). `tests/CMakeLists.txt` pins this
 directory's root, `families.cmake` lists the families with the sha256 of each vocab GGUF, and `check.cmake` verifies
-both before `test-tokenizer-toks` runs. As in `tests/toks-fixtures/families-4`, the three vocab GGUFs (33 MB together)
+both before `test-tokenizer-toks` runs. As in `tests/toks-fixtures/families-7`, the three vocab GGUFs (33 MB together)
 are not in the tree: `VOCAB_SHA256SUMS` pins their bytes, `tests/toks-fixtures/tools/make_vocabs.sh` rebuilds them,
 their tests run with `-DACI_TOKS_VOCAB_DIR=<dir>`, and the `toks families` CI job runs them all.
 

@@ -96,9 +96,9 @@ struct test_q8_0_ffn_swiglu : public fork_test_case<TEST_GROUP_GEMM> {
         }
     }
 
-    // x = cont(in), P = cont(big), sum(P), gate, up, swiglu, down, with in and big kept live: P is freed before gate,
-    // gate and up do not fit its hole, x is freed after up, so swiglu is best-fit at x's address
-    // (pr/review-mac-q8x rv_alias). Returns false when the graph could not be allocated.
+    // x = cont(in), P = cont(big), sum(P), gate, up, swiglu, down, with in and big kept live: P is freed before gate, x
+    // after up, so swiglu is best-fit at x's address. gate and up live in a buffer of their own: the allocator would
+    // otherwise compute the swiglu in place, on gate. Returns false when the graph could not be allocated.
     bool run_aliased(ggml_backend_t backend, ggml_tensor * const w[3], bool fusable, std::vector<float> & out, bool & aliased) {
         ggml_init_params params = { 64*ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
         ggml_context_ptr ctx(ggml_init(params));
@@ -110,7 +110,9 @@ struct test_q8_0_ffn_swiglu : public fork_test_case<TEST_GROUP_GEMM> {
         ggml_tensor * x = ggml_cont(ctx.get(), in);
         ggml_tensor * p = ggml_cont(ctx.get(), big);
         ggml_tensor * s = ggml_sum(ctx.get(), p);
-        ggml_tensor * h = ggml_swiglu_split(ctx.get(), ggml_mul_mat(ctx.get(), w[0], x), ggml_mul_mat(ctx.get(), w[1], x));
+        ggml_tensor * gate = ggml_mul_mat(ctx.get(), w[0], x);
+        ggml_tensor * up   = ggml_mul_mat(ctx.get(), w[1], x);
+        ggml_tensor * h    = ggml_swiglu_split(ctx.get(), gate, up);
         if (!fusable) {
             ggml_set_output(h);
         }
@@ -125,7 +127,21 @@ struct test_q8_0_ffn_swiglu : public fork_test_case<TEST_GROUP_GEMM> {
         ggml_build_forward_expand(gf, ggml_sum(ctx.get(), in));
         ggml_build_forward_expand(gf, ggml_sum(ctx.get(), big));
 
-        ggml_gallocr_ptr galloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
+        ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(backend);
+        const size_t align     = ggml_backend_buft_get_alignment(buft);
+        const size_t size_gate = GGML_PAD(ggml_backend_buft_get_alloc_size(buft, gate), align);
+        const size_t size_up   = GGML_PAD(ggml_backend_buft_get_alloc_size(buft, up),   align);
+        ggml_backend_buffer_ptr buf_mm(ggml_backend_buft_alloc_buffer(buft, size_gate + size_up));
+        if (!buf_mm) {
+            return false;
+        }
+        char * base = (char *) ggml_backend_buffer_get_base(buf_mm.get());
+        if (ggml_backend_tensor_alloc(buf_mm.get(), gate, base) != GGML_STATUS_SUCCESS ||
+            ggml_backend_tensor_alloc(buf_mm.get(), up, base + size_gate) != GGML_STATUS_SUCCESS) {
+            return false;
+        }
+
+        ggml_gallocr_ptr galloc(ggml_gallocr_new(buft));
         if (!ggml_gallocr_alloc_graph(galloc.get(), gf)) {
             return false;
         }

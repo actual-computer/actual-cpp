@@ -154,4 +154,6 @@ local-sdk/
 # AGENTS
 
 AGENTS.local.md
+/.agents/
+/.dsh/
 .pi/SYSTEM.md

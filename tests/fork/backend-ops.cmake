@@ -57,7 +57,7 @@ if (GGML_CUDA)
                ARGS test -b CUDA0 -o MUL_MAT -p "mmq_few|^type_w=.*,t=(4|13|21)$")
     set_tests_properties(test-backend-ops-cuda-mmq-few-upstream PROPERTIES ENVIRONMENT GGML_CUDA_MMQ_FEW=upstream)
     llama_test(test-backend-ops NAME test-backend-ops-cuda-mmq-few-off
-               ARGS test -b CUDA0 -o MUL_MAT -p "mmq_few|type_a=(q8_0|q3_K|q4_K|q5_K|q6_K|iq3_s|iq4_nl|iq4_xs),|^type_w=.*,t=(4|13|21)$")
+               ARGS test -b CUDA0 -o MUL_MAT -p "mmq_few|type_a=(q8_0|q3_K|q4_K|q5_K|q6_K|iq3_s|iq4_nl|iq4_xs|mxfp4),|^type_w=.*,t=(4|13|21)$")
     set_tests_properties(test-backend-ops-cuda-mmq-few-off PROPERTIES ENVIRONMENT GGML_CUDA_MMQ_FEW=0)
     # the Q8_0 MUL_MAT cases with the Q8_0 SoA layout forced off, so the GGUF-layout MMQ/MMVQ readers stay covered
     # on sm_120 and GB10, where the layout is the default

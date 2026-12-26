@@ -9,6 +9,14 @@ struct test_mul_mat_id_few_glu : public test_mul_mat_fusion {
 
     std::string vars() override { return "mmq_few_glu," + test_mul_mat_fusion::vars(); }
 
+    // as test_mul_mat_few: 4-bit src1 where the kernel does not run; the GLU multiplies two such results, 3e-2 to 4e-2 measured
+    double max_nmse_err(ggml_backend_t backend) override {
+        if (type == GGML_TYPE_MXFP4 && expected == 0 && backend_has_feature(backend, "BLACKWELL_NATIVE_FP4")) {
+            return 6e-2;
+        }
+        return test_mul_mat_fusion::max_nmse_err();
+    }
+
     // selected by the few-row ctests, which filter on -o MUL_MAT
     std::string op_desc(ggml_tensor * t) override {
         GGML_UNUSED(t);
