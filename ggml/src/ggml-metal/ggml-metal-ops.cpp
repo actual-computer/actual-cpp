@@ -3491,8 +3491,8 @@ static int ggml_metal_op_mul_mat_q8i_swiglu(ggml_metal_op_t ctx, int idx) {
         ggml_metal_q8i_counters[GGML_METAL_Q8I_COUNT_GLU_SIZE]++;
         return 0;
     }
-    // the allocator may place g on memory of x (freed after up, before g is allocated): the quantizer would then
-    // overwrite its own input. Check every range the fused sequence reads against the ranges it writes.
+    // the allocator computes g in place on a or b when it can, else it may place g on memory of x (freed after up, before
+    // g is allocated): the quantizer would then overwrite its own input. Check every range the fused sequence reads against the ranges it writes.
     {
         const size_t y_img = ggml_nbytes(down) + ggml_metal_op_mul_mat_extra_q8i(props_dev, down);
         if (ggml_metal_q8i_overlap(glu,  x_img, a->src[1],     ggml_nbytes(a->src[1]))     ||
@@ -4010,15 +4010,6 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
     } else if (ggml_metal_op_mul_mat_use_mm(op, props_dev->has_simdgroup_mm)) {
         //GGML_LOG_INFO("matrix: ne00 = %6d, ne01 = %6d, ne02 = %6d, ne11 = %6d, ne12 = %6d\n", ne00, ne01, ne02, ne11, ne12);
 
-        // some Metal matrix data types require aligned pointers
-        // ref: https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf (Table 2.5)
-        //switch (op->src[0]->type) {
-        //    case GGML_TYPE_F32:  GGML_ASSERT(nb01 % 16 == 0); break;
-        //    case GGML_TYPE_F16:  GGML_ASSERT(nb01 % 8  == 0); break;
-        //    case GGML_TYPE_BF16: GGML_ASSERT(nb01 % 8  == 0); break;
-        //    default: break;
-        //}
-
         auto pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op);
 
         ggml_metal_kargs_mul_mm args = {
@@ -4142,15 +4133,6 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
     const uint32_t r3 = 1;
 
     if (ggml_metal_op_mul_mat_id_use_mm(op, props_dev->has_simdgroup_mm)) {
-        // some Metal matrix data types require aligned pointers
-        // ref: https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf (Table 2.5)
-        //switch (op->src[0]->type) {
-        //    case GGML_TYPE_F32:  GGML_ASSERT(nb01 % 16 == 0); break;
-        //    case GGML_TYPE_F16:  GGML_ASSERT(nb01 % 8  == 0); break;
-        //    case GGML_TYPE_BF16: GGML_ASSERT(nb01 % 8  == 0); break;
-        //    default: break;
-        //}
-
         // extra buffers for intermediate id mapping
         ggml_metal_buffer_id bid_tpe = bid_dst;
         bid_tpe.offs += ggml_nbytes(op);
