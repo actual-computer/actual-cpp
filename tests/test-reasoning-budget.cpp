@@ -350,6 +350,107 @@ static void test_reasoning_budget_end_match() {
     fprintf(stderr, "  Test 'matched end sequence' passed\n");
 }
 
+static void test_reasoning_budget_zero_suppresses_start() {
+    auto apply_logits = [](struct llama_sampler * sampler, std::vector<llama_token_data> & cur, bool sorted = false) {
+        llama_token_data_array cur_p = { cur.data(), cur.size(), -1, sorted };
+        llama_sampler_apply(sampler, &cur_p);
+        return cur_p.sorted;
+    };
+
+    // budget=0 in IDLE masks a single-token start tag when another finite token exists
+    {
+        auto * sampler = common_reasoning_budget_init(nullptr, {{100}}, {{101}}, {101}, 0, REASONING_BUDGET_IDLE);
+
+        std::vector<llama_token_data> cur = {
+            { 100, 10.0f, 0.0f },
+            {  50,  5.0f, 0.0f },
+        };
+        const bool sorted = apply_logits(sampler, cur, true);
+        GGML_ASSERT(!std::isfinite(cur[0].logit) && cur[0].logit < 0.0f);
+        GGML_ASSERT(std::isfinite(cur[1].logit) && cur[1].logit == 5.0f);
+        GGML_ASSERT(!sorted);
+
+        llama_sampler_free(sampler);
+    }
+
+    // budget=0 in DONE masks the start tag so greedy decoding cannot loop opening and closing empty blocks
+    {
+        auto * sampler = common_reasoning_budget_init(nullptr, {{100}}, {{101}}, {101}, 0, REASONING_BUDGET_IDLE);
+
+        llama_sampler_accept(sampler, 100); // FORCING
+        GGML_ASSERT(get_forced_token(sampler, 101) == 101);
+        llama_sampler_accept(sampler, 101); // DONE
+        GGML_ASSERT(common_reasoning_budget_get_state(sampler) == REASONING_BUDGET_DONE);
+
+        std::vector<llama_token_data> cur = {
+            { 100, 10.0f, 0.0f },
+            {  50,  5.0f, 0.0f },
+        };
+        apply_logits(sampler, cur);
+        GGML_ASSERT(!std::isfinite(cur[0].logit) && cur[0].logit < 0.0f);
+        GGML_ASSERT(std::isfinite(cur[1].logit) && cur[1].logit == 5.0f);
+
+        llama_sampler_free(sampler);
+    }
+
+    // budget=0 leaves the start tag unmasked when it is the only finite token (e.g. required by a grammar)
+    {
+        auto * sampler = common_reasoning_budget_init(nullptr, {{100}}, {{101}}, {101}, 0, REASONING_BUDGET_IDLE);
+
+        std::vector<llama_token_data> cur = {
+            { 100,  10.0f,     0.0f },
+            {  50, -INFINITY,  0.0f },
+        };
+        apply_logits(sampler, cur);
+        GGML_ASSERT(std::isfinite(cur[0].logit) && cur[0].logit == 10.0f);
+
+        llama_sampler_free(sampler);
+    }
+
+    // budget=0 with a multi-token start sequence leaves the prefix finite and masks the completing token
+    {
+        auto * sampler = common_reasoning_budget_init(nullptr, {{110, 111}}, {{101}}, {101}, 0, REASONING_BUDGET_IDLE);
+
+        std::vector<llama_token_data> cur = {
+            { 110, 10.0f, 0.0f },
+            { 111,  9.0f, 0.0f },
+            {  50,  5.0f, 0.0f },
+        };
+        apply_logits(sampler, cur);
+        GGML_ASSERT(std::isfinite(cur[0].logit));
+        GGML_ASSERT(std::isfinite(cur[1].logit));
+
+        llama_sampler_accept(sampler, 110);
+        apply_logits(sampler, cur);
+        GGML_ASSERT(std::isfinite(cur[0].logit));
+        GGML_ASSERT(!std::isfinite(cur[1].logit) && cur[1].logit < 0.0f);
+        GGML_ASSERT(std::isfinite(cur[2].logit));
+
+        llama_sampler_free(sampler);
+    }
+
+    // budget > 0 never suppresses the start tag in IDLE or DONE
+    {
+        auto * sampler = common_reasoning_budget_init(nullptr, {{100}}, {{101}}, {101}, 4, REASONING_BUDGET_IDLE);
+
+        std::vector<llama_token_data> cur = {
+            { 100, 10.0f, 0.0f },
+            {  50,  5.0f, 0.0f },
+        };
+        apply_logits(sampler, cur);
+        GGML_ASSERT(std::isfinite(cur[0].logit));
+
+        llama_sampler_accept(sampler, 100);
+        llama_sampler_accept(sampler, 101); // DONE
+        apply_logits(sampler, cur);
+        GGML_ASSERT(std::isfinite(cur[0].logit));
+
+        llama_sampler_free(sampler);
+    }
+
+    fprintf(stderr, "  Test 'zero budget suppresses start' passed\n");
+}
+
 // UTF-8 boundary detection unit test
 // Tests common_utf8_is_complete() from reasoning-budget.h
 static void test_utf8_boundary_detection() {
@@ -511,8 +612,9 @@ int main(void) {
     test_reasoning_budget_clone_mid_forcing();
     test_reasoning_budget_force_manual();
     test_reasoning_budget_end_match();
+    test_reasoning_budget_zero_suppresses_start();
 
-    printf("OK (12 tests passed)\n");
+    printf("OK (13 tests passed)\n");
 
     printf("Testing UTF-8 boundary detection... ");
     test_utf8_boundary_detection();
