@@ -259,3 +259,11 @@ inline int cuda_mmq_few_set_mode(ggml_backend_t backend, int mode) {
     auto fn = reg ? (set_mode_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_mmq_few_set_mode") : nullptr;
     return fn ? fn(mode) : -1;
 }
+
+inline int cuda_prefer_fp32_acc_set(ggml_backend_t backend, int mode) {
+    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+    using set_mode_t = int (*)(int);
+    auto fn = reg ? (set_mode_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_prefer_fp32_acc_set") : nullptr;
+    return fn ? fn(mode) : -1;
+}

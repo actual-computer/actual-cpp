@@ -4972,6 +4972,9 @@ static int64_t ggml_backend_cuda_kq_route_counter(ggml_backend_t backend, const 
     if (strcmp(name, "sm120") == 0) {
         return cc == GGML_CUDA_CC_BLACKWELL;
     }
+    if (strcmp(name, "prefer_fp32_acc") == 0) {
+        return ggml_cuda_prefer_fp32_acc_effective(ctx->device);
+    }
     if (strcmp(name, "nsm") == 0) {
         return ggml_cuda_info().devices[ctx->device].nsm;
     }
@@ -5075,6 +5078,10 @@ static int ggml_backend_cuda_mmq_few_set_mode(int mode) {
     return ggml_cuda_mmq_few_set_mode_override(mode);
 }
 
+static int ggml_backend_cuda_prefer_fp32_acc_set(int mode) {
+    return ggml_cuda_prefer_fp32_acc_set_override(mode);
+}
+
 // Cells per chunk that FLASH_ATTN_EXT skips on this device when a chunk is masked for every row of a query tile
 // (the mma kernel, see fattn-common.cuh), 0 if the device runs a kernel without the skip. KV caches shared by several
 // sequences place each sequence in blocks of this size.
@@ -5102,6 +5109,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_mmq_few_set_mode") == 0) {
         return (void *)ggml_backend_cuda_mmq_few_set_mode;
+    }
+    if (strcmp(name, "ggml_backend_cuda_prefer_fp32_acc_set") == 0) {
+        return (void *)ggml_backend_cuda_prefer_fp32_acc_set;
     }
     if (strcmp(name, "ggml_backend_dev_fattn_chunk_cells") == 0) {
         return (void *)ggml_backend_cuda_dev_fattn_chunk_cells;

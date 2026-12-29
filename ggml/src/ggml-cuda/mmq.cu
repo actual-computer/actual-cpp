@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <climits>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
@@ -596,6 +597,17 @@ void ggml_cuda_mul_mat_q_pair(ggml_backend_cuda_context & ctx, ggml_tensor * fir
     ggml_cuda_mul_mat_q_impl(ctx, second->src[0], input, nullptr, second, nullptr, nullptr, quant.ptr);
 }
 
+static std::atomic<int> ggml_cuda_prefer_fp32_acc_override{-1};
+
+int ggml_cuda_prefer_fp32_acc_set_override(const int mode) {
+    return ggml_cuda_prefer_fp32_acc_override.exchange(mode);
+}
+
+bool ggml_cuda_prefer_fp32_acc_effective(const int device) {
+    const int ov = ggml_cuda_prefer_fp32_acc_override.load(std::memory_order_relaxed);
+    return ov < 0 ? ggml_cuda_info().devices[device].prefer_fp32_acc : ov != 0;
+}
+
 bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t n_experts, bool kqf16_takes) {
 #ifdef GGML_CUDA_FORCE_CUBLAS
     return false;
@@ -642,9 +654,12 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
     }
 
 #ifndef GGML_CUDA_FORCE_MMQ
-    // Blackwell sm_120 K-quant prefill: from 2048 rows the dequantize-to-f16 + cuBLAS path keeps f16 activations
-    // and is slightly faster. Q8_0 stays on MMQ, where f16 cuBLAS is slower. GGML_CUDA_FORCE_MMQ builds keep MMQ.
+    // Blackwell sm_120 K-quant prefill: on workstation cards with full-rate FP32-accumulate FP16 tensor cores
+    // (prefer_fp32_acc), from 2048 rows the dequantize-to-f16 + cuBLAS / kqf16 path keeps f16 activations and is
+    // slightly faster. Consumer GeForce sm_120 cards have half-rate FP16->FP32 MMA and stay on INT8 MMQ; Q8_0 stays
+    // on MMQ everywhere. GGML_CUDA_FORCE_MMQ builds keep MMQ.
     if (mmq_supported && GGML_CUDA_CC_IS_NVIDIA(cc) && cc == GGML_CUDA_CC_BLACKWELL &&
+        ggml_cuda_prefer_fp32_acc_effective(ggml_cuda_get_device()) &&
         n_experts == 0 && ne11 >= 2048 &&
         (type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K)) {
         return false;

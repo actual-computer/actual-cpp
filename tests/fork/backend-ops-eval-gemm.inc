@@ -193,6 +193,11 @@
         test_cases.emplace_back(new test_mul_mat_q4k_ffn(2048, 4096, 3000, dt, true));
         test_cases.emplace_back(new test_mul_mat_q4k_ffn_exact(2048, 4096, 3072, dt));
         test_cases.emplace_back(new test_mul_mat_q4k_ffn_exact(2048, 4096, 4096, dt));
+        // Exercise both GeForce (fp32acc=0) and workstation (fp32acc=1) sm_120 branches on any sm_120 device
+        for (int ov : {0, 1}) {
+            test_cases.emplace_back(new test_mul_mat_q4k_ffn(2048, 4096, 2048, dt, false, ov));
+            test_cases.emplace_back(new test_mul_mat_q4k_ffn_exact(2048, 4096, 4096, dt, ov));
+        }
     }
     // gate/up narrower than 2048 rows still take the dual tile (no row floor there; faster than master's route)
     for (int64_t t : {512, 2048}) {
@@ -262,6 +267,9 @@
         test_cases.emplace_back(new test_mul_mat_kq_route(type_a, 320, 2048, 1024, 1, false, false, false));
         test_cases.emplace_back(new test_mul_mat_kq_route(type_a, 256, 2048, 1024, 2, false, false, false));
         test_cases.emplace_back(new test_mul_mat_kq_route(type_a, 512, 2048, 1024, 1, false, true,  false));
+        for (int ov : {0, 1}) {
+            test_cases.emplace_back(new test_mul_mat_kq_route(type_a, 512, 2048, 1024, 1, false, false, true, ov));
+        }
     }
     // Q6_K with K % 1024 != 0 (Qwen2.5-7B attn_v, K = 3584): declined; Q4_K takes the same shape
     test_cases.emplace_back(new test_mul_mat_kq_route(GGML_TYPE_Q6_K, 512, 2048, 3584, 1, false, false, false));

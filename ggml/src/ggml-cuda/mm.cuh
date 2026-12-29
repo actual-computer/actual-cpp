@@ -54,6 +54,9 @@ void ggml_cuda_mul_mat_q(
 
 // kqf16_takes: the caller checked that the fused Q4_K/Q6_K GEMM takes the op(s); only then does GB10 route Q4_K/Q6_K prefill away from MMQ.
 bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t n_experts, bool kqf16_takes = false);
+// Test hook (test-backend-ops): overrides device prefer_fp32_acc for sm_120 K-quant routing (-1 device default, 0 false, 1 true).
+int  ggml_cuda_prefer_fp32_acc_set_override(int mode);
+bool ggml_cuda_prefer_fp32_acc_effective(int device);
 
 // MUL_MAT of a Q8_0 weight with the output of a SWIGLU node: the GLU is computed while its inputs are quantized.
 void ggml_cuda_mul_mat_q_swiglu(
