@@ -1156,20 +1156,32 @@ struct test_mul_mat_q4k_ffn : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n_embd, n_ff, t;
     const ggml_type down_type;
     const bool gate_out;
+    const int prefer_fp32_ov;
     int64_t kqf16_min = 0;
 
-    std::string vars() override { return "q4k_ffn," + VARS_TO_STR5(n_embd, n_ff, t, down_type, gate_out); }
+    std::string vars() override {
+        return "q4k_ffn," + VARS_TO_STR5(n_embd, n_ff, t, down_type, gate_out) +
+            (prefer_fp32_ov >= 0 ? std::string(",fp32acc=") + (prefer_fp32_ov ? "1" : "0") : std::string());
+    }
     double max_nmse_err() override { return 5e-4; }
     uint64_t op_flops(ggml_tensor * tensor) override { GGML_UNUSED(tensor); return 6 * n_embd * n_ff * t; }
+    int cuda_prefer_fp32_acc_override() override { return prefer_fp32_ov; }
 
-    test_mul_mat_q4k_ffn(int64_t n_embd, int64_t n_ff, int64_t t, ggml_type down_type, bool gate_out = false)
-        : n_embd(n_embd), n_ff(n_ff), t(t), down_type(down_type), gate_out(gate_out) {}
+    test_mul_mat_q4k_ffn(int64_t n_embd, int64_t n_ff, int64_t t, ggml_type down_type, bool gate_out = false, int prefer_fp32_ov = -1)
+        : n_embd(n_embd), n_ff(n_ff), t(t), down_type(down_type), gate_out(gate_out), prefer_fp32_ov(prefer_fp32_ov) {}
 
     bool use_weight_context() override { return true; }
 
-    // the Q6_K ffn_down's fused f16 GEMM minimum on this arch: kqf16_gb10_min_ne11 on GB10, 2048 on sm_120
+    // the Q6_K ffn_down's fused f16 GEMM minimum on this arch: kqf16_gb10_min_ne11 on GB10, 2048 on workstation sm_120
     const char * unsupported_reason(ggml_backend_t backend) override {
-        kqf16_min = cuda_kq_route_counter(backend, "sm120") == 1 ? 2048 : kqf16_gb10_min_ne11(down_type, n_embd);
+        if (prefer_fp32_ov >= 0 && cuda_kq_route_counter(backend, "sm120") != 1) {
+            return "sm_120 prefer_fp32_acc override: needs CUDA on sm_120";
+        }
+        if (cuda_kq_route_counter(backend, "sm120") == 1) {
+            kqf16_min = cuda_kq_route_counter(backend, "prefer_fp32_acc") == 1 ? 2048 : INT64_MAX;
+        } else {
+            kqf16_min = kqf16_gb10_min_ne11(down_type, n_embd);
+        }
         return nullptr;
     }
 
@@ -1327,22 +1339,44 @@ struct test_fuse_exact : public fork_test_case<TEST_GROUP_GEMM> {
 struct test_mul_mat_q4k_ffn_exact : public fork_test_case<TEST_GROUP_GEMM> {
     const int64_t n_embd, n_ff, t;
     const ggml_type down_type;
+    const int prefer_fp32_ov;
 
-    std::string vars() override { return "q4k_ffn_exact," + VARS_TO_STR4(n_embd, n_ff, t, down_type); }
+    std::string vars() override {
+        return "q4k_ffn_exact," + VARS_TO_STR4(n_embd, n_ff, t, down_type) +
+            (prefer_fp32_ov >= 0 ? std::string(",fp32acc=") + (prefer_fp32_ov ? "1" : "0") : std::string());
+    }
     double max_nmse_err() override { return 0.0; }
     double err(const float * a, const float * b, size_t n) override { return soa_test_max_abs_diff(a, b, n); }
+    int cuda_prefer_fp32_acc_override() override { return prefer_fp32_ov; }
 
-    test_mul_mat_q4k_ffn_exact(int64_t n_embd, int64_t n_ff, int64_t t, ggml_type down_type)
-        : n_embd(n_embd), n_ff(n_ff), t(t), down_type(down_type) {}
+    test_mul_mat_q4k_ffn_exact(int64_t n_embd, int64_t n_ff, int64_t t, ggml_type down_type, int prefer_fp32_ov = -1)
+        : n_embd(n_embd), n_ff(n_ff), t(t), down_type(down_type), prefer_fp32_ov(prefer_fp32_ov) {}
 
     bool use_weight_context() override { return true; }
+
+    // On sm_120 a batch declined by q4k_takes_batch (e.g. t = 3072) does not run the int8 Q4_K FFN arm at all;
+    // under prefer_fp32_acc == 0 copy 1 and copy 2 would instead compare fused MMQ (1536 tiles, 1 block/tile)
+    // against plain MMQ (768 tiles, stream-K on 188-SM RTX PRO 6000), which are not bitwise identical.
+    const char * unsupported_reason(ggml_backend_t backend) override {
+        if (prefer_fp32_ov >= 0 && cuda_kq_route_counter(backend, "sm120") != 1) {
+            return "sm_120 prefer_fp32_acc override: needs CUDA on sm_120";
+        }
+        if (q4k_path_counter(backend, "gemm") >= 0 && !q4k_takes_batch(backend, t)) {
+            return "int8 Q4_K FFN exact: batch declined by Q4_K GEMM on this device";
+        }
+        return nullptr;
+    }
 
     std::vector<std::string> q4k_paths(ggml_backend_t backend) override {
         if (!q4k_takes_batch(backend, t)) {
             return {};
         }
-        return down_type == GGML_TYPE_Q4_K ? std::vector<std::string>{ "ffn", "gemm", "swiglu" }
-                                           : std::vector<std::string>{ "ffn_f16", "gemm" };
+        if (down_type == GGML_TYPE_Q4_K) {
+            return { "ffn", "gemm", "swiglu" };
+        }
+        const bool sm120_mmq = cuda_kq_route_counter(backend, "sm120") == 1 &&
+            cuda_kq_route_counter(backend, "prefer_fp32_acc") == 0;
+        return { sm120_mmq ? "ffn_f32" : "ffn_f16", "gemm" };
     }
 
     ggml_tensor * build_graph(ggml_context * ctx) override { GGML_UNUSED(ctx); GGML_ABORT("needs the weight context"); }

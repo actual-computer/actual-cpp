@@ -151,7 +151,8 @@ struct test_mul_mat_kq_route : public fork_test_case<TEST_GROUP_GEMM> {
     const bool prec_f32;   // ggml_prec_set_acc(GGML_PREC_F32)
     const bool b_view;     // activations as a row-strided (non-contiguous) view
     const bool fused;      // the fused kernel takes the op
-    const bool fused_sm120; // the same on sm_120 (it differs for Q6_K below 2048 tokens, which only GB10 fuses)
+    const bool fused_sm120; // the same on workstation sm_120 (differs for Q6_K below 2048 tokens, which only GB10 fuses)
+    const int  prefer_fp32_ov; // -1 device default, 0 force GeForce (MMQ), 1 force workstation (kqf16)
 
     std::string op_desc(ggml_tensor * t) override {
         GGML_UNUSED(t);
@@ -160,22 +161,35 @@ struct test_mul_mat_kq_route : public fork_test_case<TEST_GROUP_GEMM> {
 
     std::string vars() override {
         return VARS_TO_STR7(type_a, m, n, k, nb, prec_f32, b_view) + std::string(",route=") + (fused ? "kqf16" : "mmq") +
-            (fused_sm120 != fused ? std::string(",sm120=") + (fused_sm120 ? "kqf16" : "mmq") : std::string());
+            (fused_sm120 != fused ? std::string(",sm120=") + (fused_sm120 ? "kqf16" : "mmq") : std::string()) +
+            (prefer_fp32_ov >= 0 ? std::string(",fp32acc=") + (prefer_fp32_ov ? "1" : "0") : std::string());
     }
 
     double max_nmse_err() override { return 5e-4; }
 
+    int cuda_prefer_fp32_acc_override() override { return prefer_fp32_ov; }
+
+    const char * unsupported_reason(ggml_backend_t backend) override {
+        if (prefer_fp32_ov >= 0 && cuda_kq_route_counter(backend, "sm120") != 1) {
+            return "sm_120 prefer_fp32_acc override: needs CUDA on sm_120";
+        }
+        return nullptr;
+    }
+
     const char * cuda_kq_route() override { return fused ? "kqf16" : "mmq"; }
     const char * cuda_kq_route(ggml_backend_t backend) override {
-        return (cuda_kq_route_counter(backend, "sm120") == 1 ? fused_sm120 : fused) ? "kqf16" : "mmq";
+        const bool sm120_kqf16 = cuda_kq_route_counter(backend, "prefer_fp32_acc") == 1 && fused_sm120;
+        return (cuda_kq_route_counter(backend, "sm120") == 1 ? sm120_kqf16 : fused) ? "kqf16" : "mmq";
     }
 
     test_mul_mat_kq_route(ggml_type type_a, int64_t m, int64_t n, int64_t k, int64_t nb, bool prec_f32, bool b_view,
-                          bool fused)
-        : type_a(type_a), m(m), n(n), k(k), nb(nb), prec_f32(prec_f32), b_view(b_view), fused(fused), fused_sm120(fused) {}
+                          bool fused, int prefer_fp32_ov = -1)
+        : type_a(type_a), m(m), n(n), k(k), nb(nb), prec_f32(prec_f32), b_view(b_view),
+          fused(fused), fused_sm120(fused), prefer_fp32_ov(prefer_fp32_ov) {}
 
-    test_mul_mat_kq_route(ggml_type type_a, int64_t m, int64_t n, int64_t k, bool fused, bool fused_sm120)
-        : type_a(type_a), m(m), n(n), k(k), nb(1), prec_f32(false), b_view(false), fused(fused), fused_sm120(fused_sm120) {}
+    test_mul_mat_kq_route(ggml_type type_a, int64_t m, int64_t n, int64_t k, bool fused, bool fused_sm120, int prefer_fp32_ov = -1)
+        : type_a(type_a), m(m), n(n), k(k), nb(1), prec_f32(false), b_view(false),
+          fused(fused), fused_sm120(fused_sm120), prefer_fp32_ov(prefer_fp32_ov) {}
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
         ggml_tensor * a = ggml_new_tensor_2d(ctx, type_a, k, m);

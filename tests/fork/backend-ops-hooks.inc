@@ -21,6 +21,8 @@
     virtual const char * cuda_kq_route() { return nullptr; }
     // per-device expectation; the default is cuda_kq_route() on every device
     virtual const char * cuda_kq_route(ggml_backend_t backend) { GGML_UNUSED(backend); return cuda_kq_route(); }
+    // CUDA prefer_fp32_acc override for this case (-1 device default, 0 false / GeForce, 1 true / workstation).
+    virtual int cuda_prefer_fp32_acc_override() { return -1; }
     // CUDA graph fusion (cuda_fusion_counter) and how many times it must run on backend1 during this case; nullptr for
     // none. Not checked off CUDA or with GGML_CUDA_DISABLE_FUSION set.
     virtual std::pair<const char *, int64_t> cuda_fusion_runs() { return { nullptr, 0 }; }

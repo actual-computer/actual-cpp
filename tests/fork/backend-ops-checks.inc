@@ -8,6 +8,14 @@ struct fork_path_checks {
     fork_path_checks(test_case & tc, ggml_backend_t backend1, printer * output_printer)
         : tc(tc), backend1(backend1), output_printer(output_printer) {}
 
+    int prefer_fp32_acc_prev = -2;
+
+    ~fork_path_checks() {
+        if (prefer_fp32_acc_prev >= -1) {
+            cuda_prefer_fp32_acc_set(backend1, prefer_fp32_acc_prev);
+        }
+    }
+
     std::vector<std::string> required_soa_paths;
     std::vector<int64_t>     soa_before;
     std::vector<std::string> required_q4k_paths;
@@ -32,6 +40,10 @@ struct fork_path_checks {
 
     // OK when the case can run; otherwise the result is already printed
     test_status_t before() {
+        const int pref_ov = tc.cuda_prefer_fp32_acc_override();
+        if (pref_ov >= 0) {
+            prefer_fp32_acc_prev = cuda_prefer_fp32_acc_set(backend1, pref_ov);
+        }
         if (const char * reason = tc.unsupported_reason(backend1)) {
             test_result result(ggml_backend_name(backend1), tc.current_op_name, tc.vars(), "test", false, false, reason);
             print_test_result_locked(output_printer, result);
@@ -88,8 +100,9 @@ struct fork_path_checks {
         kq_route = tc.cuda_kq_route(backend1);
         // sm_120 checks only the fused kernel's counter: ops it declines leave for dequant + cuBLAS or MMQ
         if (kq_route != nullptr) {
-            kq_route_kqf16_only = cuda_kq_route_counter(backend1, "sm120") == 1;
-            if (cuda_kq_route_counter(backend1, "gb10") != 1 && !kq_route_kqf16_only) {
+            const bool is_sm120 = cuda_kq_route_counter(backend1, "sm120") == 1;
+            kq_route_kqf16_only = is_sm120 && cuda_kq_route_counter(backend1, "prefer_fp32_acc") == 1;
+            if (cuda_kq_route_counter(backend1, "gb10") != 1 && !is_sm120) {
                 test_result result(ggml_backend_name(backend1), tc.current_op_name, tc.vars(), "test", false, false,
                                    "K-quant route check: needs CUDA on GB10 or sm_120");
                 print_test_result_locked(output_printer, result);
