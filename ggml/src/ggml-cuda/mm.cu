@@ -1080,6 +1080,30 @@ static void ggml_cuda_op_mul_mat_scale(ggml_backend_cuda_context & ctx, ggml_ten
 }
 
 void ggml_cuda_op_mul_mat(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    // Relative bias and depth mixing use a stack of small F32 matrices.
+    // Batched GEMM can change precision even when the inputs are identical.
+    if ((dst->flags & GGML_TENSOR_FLAG_DECODE) && dst->op == GGML_OP_MUL_MAT &&
+            dst->src[0]->type == GGML_TYPE_F32 && dst->ne[2] > 1 && dst->ne[3] == 1 &&
+            (dst->src[0]->ne[2] == 1 || dst->src[0]->ne[2] == dst->ne[2]) && !ggml_get_src_scale(dst, 0)) {
+        for (int64_t i = 0; i < dst->ne[2]; ++i) {
+            auto slice = [i](const ggml_tensor * t) {
+                ggml_tensor v = *t;
+                v.extra = nullptr;
+                v.data  = (char *) t->data + (t->ne[2] == 1 ? 0 : i*t->nb[2]);
+                v.ne[2] = 1;
+                v.nb[3] = v.nb[2];
+                return v;
+            };
+            auto a = slice(dst->src[0]);
+            auto b = slice(dst->src[1]);
+            auto c = slice(dst);
+            c.src[0] = &a;
+            c.src[1] = &b;
+            ggml_cuda_mul_mat(ctx, &a, &b, &c);
+        }
+        return;
+    }
+
     const bool scale_folded = dst->op == GGML_OP_MUL_MAT_ID ?
         ggml_cuda_mul_mat_id(ctx, dst) : ggml_cuda_mul_mat(ctx, dst->src[0], dst->src[1], dst);
     if (ggml_get_src_scale(dst, 0) != nullptr && !scale_folded) {

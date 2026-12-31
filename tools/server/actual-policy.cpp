@@ -171,7 +171,7 @@ bool aci_has_local_cuda_device() {
 struct aci_dspark_target_metadata {
     uint32_t embedding_length = 0;
     uint32_t block_count = 0;
-    uint32_t expert_count = 0;
+    bool is_inkling2 = false;
     size_t vocab_size = 0;
 };
 
@@ -244,8 +244,7 @@ static bool aci_model_path_dspark_target_supported(
     const bool has_embedding_length = aci_gguf_get_u32_kv(
         ctx.get(), arch + ".embedding_length", metadata.embedding_length);
     const bool has_block_count = aci_gguf_effective_block_count(ctx.get(), arch, metadata.block_count);
-    metadata.expert_count = 0;
-    aci_gguf_get_u32_kv(ctx.get(), arch + ".expert_count", metadata.expert_count);
+    metadata.is_inkling2 = is_inkling2;
     const bool has_vocab = aci_gguf_get_array_size_kv(
         ctx.get(), "tokenizer.ggml.tokens", GGUF_TYPE_STRING, metadata.vocab_size);
     if (!has_embedding_length || metadata.embedding_length == 0 ||
@@ -469,14 +468,17 @@ bool aci_configure_dspark(
         return false;
     }
 
-    const uint32_t max_draft = sample_from_anchor ? block_size : block_size - 1;
-    // Sparse MoE targets (e.g. Inkling 2 Mini, 8/128 experts) pay per-token expert bandwidth during verify,
-    // so a shorter default draft block avoids slowing down decode; dense targets keep the 7-token cap.
-    const uint32_t default_cap = target_metadata.expert_count > 0 ? 2u : 7u;
+    // Larger Inkling verification blocks can change greedy token IDs. Limit
+    // both the default and explicit requests to the verified one/two-token paths.
+    const uint32_t block_limit = sample_from_anchor ? block_size : block_size - 1;
+    const uint32_t max_draft = target_metadata.is_inkling2 ? std::min(block_limit, 2u) : block_limit;
+    if (target_metadata.is_inkling2 && params.speculative.draft.n_max_user_set && params.speculative.draft.n_max > 2) {
+        LOG_WRN("%s: limiting Inkling 2 DSpark to two draft tokens for greedy parity\n", __func__);
+    }
     params.speculative.types = { COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK };
     params.speculative.draft.mparams.path = draft_path;
     if (!params.speculative.draft.n_max_user_set) {
-        params.speculative.draft.n_max = static_cast<int32_t>(std::min<uint32_t>(max_draft, default_cap));
+        params.speculative.draft.n_max = static_cast<int32_t>(std::min(max_draft, 7u));
     } else {
         params.speculative.draft.n_max = std::min<int32_t>(
             params.speculative.draft.n_max, static_cast<int32_t>(max_draft));

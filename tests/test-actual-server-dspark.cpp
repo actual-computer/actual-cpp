@@ -132,6 +132,31 @@ static bool post_json(const std::string & url, const char * path, const std::str
     return !out.is_discarded();
 }
 
+// Compare raw IDs before chat formatting can hide a divergent reasoning prefix.
+static bool generate_tokens(const std::string & url, const std::string & prompt, size_t count,
+                            bool require_draft, std::vector<int> & tokens) {
+    const json request = {
+        {"prompt", prompt},
+        {"n_predict", count}, {"temperature", 0.0}, {"seed", 1234},
+        {"return_tokens", true}, {"cache_prompt", false}, {"ignore_eos", true},
+    };
+    int status = 0;
+    json response;
+    if (!post_json(url, "/completion", request.dump(), status, response) || status != 200 ||
+            response.value("truncated", false) || !response["tokens"].is_array() || response["tokens"].size() != count) {
+        std::fprintf(stderr, "expected %zu generated token IDs (status %d)\n", count, status);
+        return false;
+    }
+    const int drafted = response.at("timings").value("draft_n", 0);
+    std::fprintf(stderr, "greedy: %zu tokens, %d drafted\n", count, drafted);
+    if ((drafted > 0) != require_draft) {
+        std::fprintf(stderr, "unexpected draft activity\n");
+        return false;
+    }
+    tokens = response.at("tokens").get<std::vector<int>>();
+    return true;
+}
+
 static bool generate(const std::string & url, json & choice) {
     int status = 0;
     json response;
@@ -192,13 +217,30 @@ int main(int argc, char ** argv) {
     const std::string target = argv[2];
     const std::string draft = argv[3];
 
+    // Exercise both the short prompt and a context with multiple KV reduction tiles.
+    std::string records = "The following is a sequence of log entries.\n";
+    for (int i = 0; i < 85; ++i) {
+        records += "Record " + std::to_string(i) + ": station " + std::to_string(i % 7) +
+                   " received " + std::to_string(i * 19 % 101) + " messages.\n";
+    }
+    records += "Summarize the last ten records as JSON.\n";
+    struct parity_case {
+        std::string prompt;
+        size_t count;
+        std::vector<int> baseline;
+    };
+    parity_case cases[] = {
+        {"Write a short story about a lighthouse keeper.", 256, {}},
+        {records, 64, {}},
+    };
+
     json baseline_choice;
     json dspark_choice;
 
     // ---- baseline server --------------------------------------------------
     {
         server_process baseline;
-        if (!spawn(baseline, { aci_server, "-m", target, "-c", "4096", "-np", "4" })) {
+        if (!spawn(baseline, { aci_server, "-m", target, "--spec-auto", "off", "-c", "8192", "-np", "4" })) {
             std::fprintf(stderr, "baseline actual-server did not become healthy\n");
             return 1;
         }
@@ -212,9 +254,15 @@ int main(int argc, char ** argv) {
         const std::string mode = props.at(json::json_pointer("/aci/speculative_mode")).get<std::string>();
         const std::string dspark_status = props.at(json::json_pointer("/aci/dspark_status")).get<std::string>();
         std::fprintf(stderr, "baseline speculative_mode=%s dspark_status=%s\n", mode.c_str(), dspark_status.c_str());
-        if (mode != "none" && mode != "mtp") {
+        if (mode != "none") {
             std::fprintf(stderr, "unexpected baseline speculative mode\n");
             return 1;
+        }
+
+        for (auto & c : cases) {
+            if (!generate_tokens(baseline.url, c.prompt, c.count, false, c.baseline)) {
+                return 1;
+            }
         }
 
         std::fprintf(stderr, "running baseline greedy generation\n");
@@ -243,7 +291,7 @@ int main(int argc, char ** argv) {
 
     // ---- DSpark / DFlash server -------------------------------------------
     server_process dspark;
-    if (!spawn(dspark, { aci_server, "-m", target, "--dspark-draft", draft, "-c", "4096", "-np", "4" })) {
+    if (!spawn(dspark, { aci_server, "-m", target, "--dspark-draft", draft, "-c", "8192", "-np", "4" })) {
         std::fprintf(stderr, "dspark actual-server did not become healthy\n");
         return 1;
     }
@@ -266,6 +314,20 @@ int main(int argc, char ** argv) {
         }
     }
 
+    for (const auto & c : cases) {
+        std::vector<int> tokens;
+        if (!generate_tokens(dspark.url, c.prompt, c.count, true, tokens)) {
+            return 1;
+        }
+        for (size_t i = 0; i < c.count; ++i) {
+            if (c.baseline[i] != tokens[i]) {
+                std::fprintf(stderr, "greedy mismatch for %.32s at token %zu: baseline=%d DSpark=%d\n",
+                        c.prompt.c_str(), i + 1, c.baseline[i], tokens[i]);
+                return 1;
+            }
+        }
+    }
+
     std::fprintf(stderr, "running DSpark greedy generation\n");
     if (!generate(dspark.url, dspark_choice)) {
         return 1;
@@ -284,7 +346,7 @@ int main(int argc, char ** argv) {
     std::fprintf(stderr, "running four parallel DSpark generations\n");
     {
         std::vector<json> parallel(4);
-        std::vector<bool> ok(4, false);
+        std::vector<int> ok(4, 0);
         std::vector<std::thread> threads;
         for (size_t i = 0; i < parallel.size(); ++i) {
             threads.emplace_back([&, i]() { ok[i] = generate(dspark.url, parallel[i]); });

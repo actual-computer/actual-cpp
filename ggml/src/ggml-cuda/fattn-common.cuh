@@ -1174,10 +1174,14 @@ void launch_fattn(
         // If ntiles_total % blocks_per_wave != 0 then some efficiency is lost due to tail effects.
         // Test whether parallel_blocks can be set to a higher value for better efficiency.
         const int blocks_per_wave = nsm * max_blocks_per_sm;
+        // Keep the KV reduction tree of a single query when verifying multiple
+        // positions. Only the occupancy estimate changes, not the launch grid.
+        const int sizing_tiles = (dst->flags & GGML_TENSOR_FLAG_DECODE) && ggml_flash_attn_ext_bias_is_indexed(dst)
+                ? ntiles_dst / ntiles_x : ntiles_dst;
         int nwaves_best = 0;
         int efficiency_percent_best = 0;
         for (int parallel_blocks_test = parallel_blocks; parallel_blocks_test <= ntiles_KV; ++parallel_blocks_test) {
-            const int nblocks_total = ntiles_dst * parallel_blocks_test;
+            const int nblocks_total = sizing_tiles * parallel_blocks_test;
             const int nwaves = (nblocks_total + blocks_per_wave - 1) / blocks_per_wave;
             const int efficiency_percent = 100 * nblocks_total / (nwaves*blocks_per_wave);
 

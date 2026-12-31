@@ -3874,7 +3874,21 @@ ggml_cgraph * llama_model::build_graph(const llm_graph_params & params) const {
 
     llm->res->set_outputs(params);
 
-    return llm->res->get_gf();
+    // Inkling 2's quantized expert routing amplifies small changes in the
+    // reduction order. Match decode arithmetic when verifying a draft block.
+    ggml_cgraph * gf = llm->res->get_gf();
+    const auto & taps = params.cparams.embeddings_layer_inp;
+    if ((arch == LLM_ARCH_INKLING2 || arch == LLM_ARCH_INKLING2_LOOP) &&
+            params.ubatch.n_seq_tokens > 1 && params.ubatch.n_tokens <= 8 && params.n_outputs == params.ubatch.n_tokens &&
+            std::find(taps.begin(), taps.end(), true) != taps.end()) {
+        for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+            ggml_tensor * node = ggml_graph_node(gf, i);
+            if (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID || node->op == GGML_OP_FLASH_ATTN_EXT) {
+                node->flags |= GGML_TENSOR_FLAG_DECODE;
+            }
+        }
+    }
+    return gf;
 }
 
 

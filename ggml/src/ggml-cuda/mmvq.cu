@@ -804,7 +804,7 @@ static __global__ void mul_mat_vec_q(
     ggml_cuda_pdl_sync();
     sample_dst = blockIdx.z;
     if (ncols_dst == 1 && ids) {
-        const int32_t id = shared_expert ? 0 : ids[channel_dst];
+        const int32_t id = shared_expert ? 0 : ids[channel_dst + sample_dst*ids_stride];
         if (id < 0) {
             // a negative id skips the expert, its rows of the result are zero
             if (threadIdx.y == 0 && threadIdx.x < rows_per_cuda_block && (rows_per_cuda_block == 1 || uint32_t(row0 + threadIdx.x) < nrows_dst)) {
@@ -1973,11 +1973,24 @@ static void ggml_cuda_mul_mat_vec_q_shared(
 
     const int64_t ids_stride = ids ? ids->nb[1] / ggml_type_size(ids->type) : 0;
 
+    // Map each expert token to a separate grid plane. The one-column kernel then
+    // uses the same warp count and reduction tree as autoregressive decode.
+    // NVFP4 experts already use the same reduction for multiple tokens.
+    if ((dst->flags & GGML_TENSOR_FLAG_DECODE) && src0->type != GGML_TYPE_NVFP4 &&
+            ncols_dst > 1 && ne3 == 1 && ne03 == 1 && (ids || (ne2 == 1 && ncols_dst > 4))) {
+        mul_mat_vec_q_switch_type(
+            src0->data, src0->type, src1_q8_1_d, ids_d, fusion_local, dst_d, dst->type, ne00,
+            ne01, 1, ne0, s01, stride_col_y, stride_col_dst,
+            ne02, nchannels_y, nchannels_dst, s02, stride_channel_y, stride_channel_dst,
+            1, ncols_dst, s03, stride_col_y, stride_col_dst, ids_stride, soa_kb, stream);
+        return;
+    }
+
     mul_mat_vec_q_switch_type(
         src0->data, src0->type, src1_q8_1_d, ids_d, fusion_local, dst_d, dst->type, ne00,
         ne01,              ncols_dst,     ne0, s01, stride_col_y,     stride_col_dst,
         ne02, nchannels_y, nchannels_dst, s02, stride_channel_y, stride_channel_dst,
-        ne03,              ne3,           s03, s13,              s3,               ids_stride, soa_kb, stream);
+        ne03,              ne3,           s03, s13,              s3, ncols_dst == 1 ? 0 : ids_stride, soa_kb, stream);
 }
 
 void ggml_cuda_mul_mat_vec_q(

@@ -490,20 +490,20 @@ static void test_aci_dspark_inkling2_loop_is_qualified(testing & t) {
     params = common_params {};
     params.model.path = target_path.string();
     params.n_gpu_layers = -1;
-    params.speculative.draft.n_max = 5;
+    params.speculative.draft.n_max = 1;
     params.speculative.draft.n_max_user_set = true;
-    t.assert_true("explicit --spec-draft-n-max is honored up to block_size - 1",
+    t.assert_true("explicit shorter Inkling draft is honored",
                   aci_configure_dspark(params, valid_draft.string(), true, status));
-    t.assert_equal("user-set n_max 5 is preserved", 5, params.speculative.draft.n_max);
+    t.assert_equal("user-set n_max 1 is preserved", 1, params.speculative.draft.n_max);
 
     params = common_params {};
     params.model.path = target_path.string();
     params.n_gpu_layers = -1;
     params.speculative.draft.n_max = 12;
     params.speculative.draft.n_max_user_set = true;
-    t.assert_true("oversized user-set n_max is clamped to block_size - 1",
+    t.assert_true("oversized Inkling draft is limited to the verified length",
                   aci_configure_dspark(params, valid_draft.string(), true, status));
-    t.assert_equal("user-set n_max 12 clamps to 7", 7, params.speculative.draft.n_max);
+    t.assert_equal("user-set n_max 12 clamps to 2", 2, params.speculative.draft.n_max);
 
     params = common_params {};
     params.model.path = target_path.string();
