@@ -1168,7 +1168,8 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
         if (Q->ne[0] != 128 && !(Q->ne[0] == 64 && logit_softcap == 0.0f)) {
             return BEST_FATTN_KERNEL_NONE;
         }
-        if (logit_softcap == 0.0f && Q->ne[1] == 1 && n_kv % FATTN_KQ_STRIDE == 0 &&
+        const bool decode = Q->ne[1] == 1 || ((dst->flags & GGML_TENSOR_FLAG_DECODE) && !kv_rows);
+        if (logit_softcap == 0.0f && decode && n_kv % FATTN_KQ_STRIDE == 0 &&
                 ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type)) {
             return BEST_FATTN_KERNEL_VEC;
         }

@@ -1245,6 +1245,9 @@ bool ggml_cuda_mmq_few_routed(const ggml_type type, const int cc, const int64_t 
 }
 
 bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, const int cc) {
+    if ((dst->flags & GGML_TENSOR_FLAG_DECODE) && src1->ne[1] <= MMVQ_MAX_BATCH_SIZE) {
+        return false;
+    }
     return ggml_cuda_mmq_few_routed(src0->type, cc, src0->ne[0], src0->ne[1], src1->ne[1]) && ggml_cuda_mmq_few_supported(src0, src1, dst, cc);
 }
 
@@ -1255,6 +1258,10 @@ bool ggml_cuda_should_use_mmq_few_id(const ggml_tensor * src0, const ggml_tensor
             !ggml_cuda_is_aligned(ids, 16) ||
             dst->op != GGML_OP_MUL_MAT_ID || src1->ne[2] != ids->ne[1] || src1->ne[3] != 1 ||
             (src1->ne[1] != 1 && src1->ne[1] != ids->ne[0])) {
+        return false;
+    }
+
+    if ((dst->flags & GGML_TENSOR_FLAG_DECODE) && src1->ne[2] <= MMVQ_MAX_BATCH_SIZE) {
         return false;
     }
 

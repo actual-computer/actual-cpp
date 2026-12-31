@@ -2701,8 +2701,18 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
     llama_memory_context_ptr mctx;
 
+    // A concurrent request must not widen an Inkling verification block or
+    // change the prompt arithmetic. Split independent sequences only when
+    // every rollback window fits intact in this batch.
+    const auto & taps = cparams.embeddings_layer_inp;
+    const bool split_sequences = cparams.n_seq_max > 1 && n_tokens_all <= cparams.n_ubatch &&
+            (model.arch == LLM_ARCH_INKLING2 || model.arch == LLM_ARCH_INKLING2_LOOP) &&
+            std::find(taps.begin(), taps.end(), true) != taps.end() &&
+            std::all_of(batch_inp.tokens.begin(), batch_inp.tokens.end(),
+                    [](const auto & token) { return token.seq_ids.size() == 1; });
+
     while (true) {
-        mctx = memory->init_batch(*balloc, cparams.n_ubatch, embd_all);
+        mctx = memory->init_batch(*balloc, cparams.n_ubatch, embd_all || split_sequences);
         if (!mctx) {
             return -2;
         }
