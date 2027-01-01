@@ -962,6 +962,22 @@ ui/apps/chat/CMakeLists.txt
 scripts/ui-assets.cmake
 ```
 
+### `reasoning-budget-zero`: suppress zero-budget reasoning start tags
+
+- Class: FIX
+- Offer upstream: yes.
+- Switch: none.
+- Tests: `test-reasoning-budget`, `test-chat`.
+
+Suppresses reasoning start tags when the reasoning budget is zero and honors Inkling `enable_thinking`. The
+companion edits in `common/parsers/inkling.cpp`, `common/sampling.cpp`, and `tests/test-chat.cpp` are listed under
+other entries.
+
+```paths
+common/reasoning-budget.cpp
+tests/test-reasoning-budget.cpp
+```
+
 ## Repository
 
 ### `public-repo`: community files, CI and documents
