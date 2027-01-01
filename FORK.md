@@ -978,6 +978,20 @@ common/reasoning-budget.cpp
 tests/test-reasoning-budget.cpp
 ```
 
+### `clef-default-ubatch`: default n_ubatch sizing for Clef decision models
+
+- Class: FIX
+- Offer upstream: yes.
+- Switch: none.
+- Tests: `test-server-component`.
+
+Sizes the default `n_ubatch` for Clef decision models. The companion edits in `common/common.cpp` and
+`common/common.h` are listed under `server-shared`.
+
+```paths
+tests/test-server-component.cpp
+```
+
 ## Repository
 
 ### `public-repo`: community files, CI and documents
