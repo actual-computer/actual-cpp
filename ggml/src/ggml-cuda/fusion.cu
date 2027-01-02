@@ -2249,7 +2249,7 @@ static bool ggml_cuda_has_rms_silu_projection(const ggml_cgraph * graph, int i) 
     const ggml_tensor * silu = graph->nodes[i + 4];
     const ggml_tensor * out = graph->nodes[i + 5];
     if (norm->op != GGML_OP_RMS_NORM || weighted->op != GGML_OP_MUL || projection->op != GGML_OP_MUL_MAT ||
-            gate->op != GGML_OP_RESHAPE || silu->op != GGML_OP_UNARY || out->op != GGML_OP_MUL) {
+            (gate->op != GGML_OP_RESHAPE && gate->op != GGML_OP_VIEW) || silu->op != GGML_OP_UNARY || out->op != GGML_OP_MUL) {
         return false;
     }
     const ggml_tensor * weight = weighted->src[0] == norm ? weighted->src[1] :
@@ -2267,8 +2267,55 @@ static bool ggml_cuda_has_rms_silu_projection(const ggml_cgraph * graph, int i) 
         projection->src[0] != norm && projection->src[0] != weighted &&
         projection->src[1] != norm && projection->src[1] != weighted &&
         ggml_can_fuse_subgraph(graph, i,
-            {GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_MUL_MAT, GGML_OP_RESHAPE, GGML_OP_UNARY, GGML_OP_MUL},
+            {GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_MUL_MAT, gate->op, GGML_OP_UNARY, GGML_OP_MUL},
             {i + 2, i + 3, i + 5});
+}
+
+// Standalone RMS_NORM(128) * w * SILU(gate) (with optional VIEW before SILU), when gate was projected earlier.
+static bool ggml_cuda_has_rms_silu_gate(const ggml_cgraph * graph, int i, int & n_skip, const ggml_tensor * & gate_out) {
+    if (i + 3 >= graph->n_nodes) {
+        return false;
+    }
+    const ggml_tensor * norm     = graph->nodes[i];
+    const ggml_tensor * weighted = graph->nodes[i + 1];
+    if (norm->op != GGML_OP_RMS_NORM || weighted->op != GGML_OP_MUL) {
+        return false;
+    }
+    const bool has_view = (i + 4 < graph->n_nodes) && graph->nodes[i + 2]->op == GGML_OP_VIEW;
+    const ggml_tensor * silu = graph->nodes[i + (has_view ? 3 : 2)];
+    const ggml_tensor * out  = graph->nodes[i + (has_view ? 4 : 3)];
+    if (silu->op != GGML_OP_UNARY || ggml_get_unary_op(silu) != GGML_UNARY_OP_SILU || out->op != GGML_OP_MUL) {
+        return false;
+    }
+    const ggml_tensor * gate = silu->src[0];
+    if (has_view && gate != graph->nodes[i + 2]) {
+        return false;
+    }
+    const ggml_tensor * weight = weighted->src[0] == norm ? weighted->src[1] :
+                                 weighted->src[1] == norm ? weighted->src[0] : nullptr;
+    const float eps = ggml_get_op_params_f32(norm, 0);
+    const bool shape_ok = norm->src[0] && weight && gate &&
+        weight->type == GGML_TYPE_F32 && ggml_is_contiguous(weight) &&
+        ggml_nelements(weight) == 128 && weight->ne[0] == 128 && norm->ne[0] == 128 &&
+        ggml_nelements(norm)/128 >= 128 && ggml_nelements(norm)/128 <= INT_MAX && std::isfinite(eps) && eps >= 0 &&
+        ((out->src[0] == weighted && out->src[1] == silu) || (out->src[1] == weighted && out->src[0] == silu)) &&
+        ggml_are_same_shape(norm, weighted) && ggml_are_same_shape(norm, out) && ggml_are_same_shape(norm, gate);
+    if (!shape_ok) {
+        return false;
+    }
+    const bool fusable = has_view
+        ? ggml_can_fuse_subgraph(graph, i,
+            {GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_VIEW, GGML_OP_UNARY, GGML_OP_MUL},
+            {i + 2, i + 4})
+        : ggml_can_fuse_subgraph(graph, i,
+            {GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_UNARY, GGML_OP_MUL},
+            {i + 3});
+    if (!fusable) {
+        return false;
+    }
+    n_skip   = has_view ? 4 : 3;
+    gate_out = gate;
+    return true;
 }
 
 // ADD(x, bias) -> SOFTPLUS -> MUL(w) where bias and w are dim-0 vectors (the gated-delta-net decay gate)
@@ -2473,6 +2520,42 @@ static int ggml_cuda_try_fuse_prefill(ggml_backend_cuda_context * cuda_ctx, ggml
             }
             ggml_cuda_op_rms_norm_silu_gate(*cuda_ctx, node, weighted, weight, gate, out, emit);
             return 5;
+        }
+    }
+
+    int rms_silu_skip = 0;
+    const ggml_tensor * rms_silu_gate = nullptr;
+    if (ggml_cuda_has_rms_silu_gate(cgraph, i, rms_silu_skip, rms_silu_gate) &&
+            ggml_cuda_rms_silu_projection_enabled(ggml_cuda_info().devices[cuda_ctx->device].cc) &&
+            cuda_ctx->stream_context().concurrent_events.empty() && cuda_ctx->curr_stream_no == 0) {
+        ggml_tensor * weighted = cgraph->nodes[i + 1];
+        ggml_tensor * silu = cgraph->nodes[i + rms_silu_skip - 1];
+        ggml_tensor * out = cgraph->nodes[i + rms_silu_skip];
+        const ggml_tensor * weight = weighted->src[0] == node ? weighted->src[1] :
+                                     weighted->src[1] == node ? weighted->src[0] : nullptr;
+        auto dense_f32 = [&](const ggml_tensor * t) {
+            if (!t || !t->buffer || t->type != GGML_TYPE_F32 || !ggml_is_contiguous(t)) {
+                return false;
+            }
+            return ggml_cuda_tensor_on_device(t, cuda_ctx->device);
+        };
+        auto disjoint = [](const ggml_tensor * a, const ggml_tensor * b) {
+            const uintptr_t x = reinterpret_cast<uintptr_t>(a->data);
+            const uintptr_t y = reinterpret_cast<uintptr_t>(b->data);
+            return x < y ? ggml_nbytes(a) <= y - x : ggml_nbytes(b) <= x - y;
+        };
+        if (dense_f32(node) && dense_f32(node->src[0]) && dense_f32(weighted) && dense_f32(weight) &&
+                dense_f32(rms_silu_gate) && dense_f32(silu) && dense_f32(out) &&
+                disjoint(out, node->src[0]) && disjoint(out, weight) && disjoint(out, rms_silu_gate)) {
+            cuda_ctx->pf_fusion_counters[GGML_CUDA_PF_RMS_SILU_PROJECTION]++;
+            ggml_cuda_norm_emit emit;
+            if ((emit.f16 = ggml_cuda_shared_f16_emit_target(*cuda_ctx, out)) != nullptr) {
+                emit.kind = NORM_EMIT_F16;
+            } else if (ggml_cuda_soa_x_emit_target(*cuda_ctx, out, 0, &emit.xq, &emit.xd, &emit.xs, &emit.mp, &emit.k)) {
+                emit.kind = NORM_EMIT_SOA_Q8;
+            }
+            ggml_cuda_op_rms_norm_silu_gate(*cuda_ctx, node, weighted, weight, rms_silu_gate, out, emit);
+            return rms_silu_skip;
         }
     }
 
